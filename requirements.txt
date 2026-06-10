@@ -1,0 +1,14 @@
+fastapi
+uvicorn[standard]
+python-multipart
+python-dotenv
+httpx
+slowapi
+cryptography
+groq
+openai
+sqlalchemy
+asyncpg
+passlib[bcrypt]
+python-jose[cryptography]
+pydantic[email]
