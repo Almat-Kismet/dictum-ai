@@ -11,7 +11,7 @@ window.isTokenValid = function(token) {
             return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
         }).join(''));
         const payload = JSON.parse(jsonPayload);
-        // ЕЕсли текущее время больше, чем время "exp" в токене - он истек
+        // Если текущее время больше, чем время "exp" в токене - он истек
         return (Date.now() / 1000) < payload.exp;
     } catch (e) {
         return false;

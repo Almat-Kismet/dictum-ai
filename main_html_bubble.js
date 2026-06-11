@@ -1,4 +1,3 @@
-    window.d_mediaRecorder = null;\
 <script>
 if (typeof window.dictumVarsInited === 'undefined') {
     window.dictumVarsInited = true;
