@@ -1,9 +1,10 @@
 import os
 import uuid
 from datetime import datetime
+from typing import Optional
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import declarative_base, Mapped, mapped_column, relationship
-from sqlalchemy import String, Integer, Float, DateTime, LargeBinary, Text, text, ForeignKey, Enum
+from sqlalchemy import String, Integer, Float, DateTime, LargeBinary, Text, text, ForeignKey
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
@@ -19,10 +20,9 @@ class Clinic(Base):
     
     id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     name: Mapped[str] = mapped_column(String, nullable=False)
-    billing_plan: Mapped[str] = mapped_column(String, default="trial") # Задел на биллинг
+    billing_plan: Mapped[str] = mapped_column(String, default="trial") 
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     
-    # Связь с юзерами
     users = relationship("User", back_populates="clinic")
 
 class User(Base):
@@ -39,10 +39,13 @@ class User(Base):
     specialization: Mapped[str] = mapped_column(String, nullable=True)
     role: Mapped[str] = mapped_column(String, default="doctor") # 'doctor', 'admin', 'superadmin'
     
+    # НОВОЕ ДЛЯ БИЛЛИНГА И БЕЗОПАСНОСТИ (Выставляется через DBeaver)
+    subscription_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    is_temporary_password: Mapped[bool] = mapped_column(default=False)
+    
     is_active: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
-    # Связи
     clinic = relationship("Clinic", back_populates="users")
     jobs = relationship("Job", back_populates="user")
     logs = relationship("Log", back_populates="user")
@@ -54,9 +57,7 @@ class Token(Base):
 
 class Job(Base):
     __tablename__ = "jobs"
-
     job_id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    # ЖЕСТКИЙ FOREIGN KEY - теперь работа обязательно привязана к существующему юзеру
     user_id: Mapped[str] = mapped_column(String, ForeignKey("users.id", ondelete="CASCADE"), index=True) 
     status: Mapped[str] = mapped_column(String)
     encrypted_result: Mapped[bytes] = mapped_column(LargeBinary, nullable=True)
@@ -66,10 +67,8 @@ class Job(Base):
 
 class Log(Base):
     __tablename__ = "logs"
-
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     job_id: Mapped[str] = mapped_column(String, index=True)
-    # ЖЕСТКИЙ FOREIGN KEY
     user_id: Mapped[str] = mapped_column(String, ForeignKey("users.id", ondelete="CASCADE"), index=True) 
     status: Mapped[str] = mapped_column(String) 
     duration_sec: Mapped[float] = mapped_column(Float, nullable=True)
@@ -87,15 +86,10 @@ class Log(Base):
 
     user = relationship("User", back_populates="logs")
 
-
-# --- ИНИЦИАЛИЗАЦИЯ И ADMIN VIEW ---
-
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         
-        # Обновленный Admin View с JOIN таблицы users, чтобы получить clinic_id
-        # Это позволит Bubble запрашивать стату только для врачей конкретной клиники
         view_sql = """
         CREATE OR REPLACE VIEW admin_doctor_stats_view AS
         SELECT 

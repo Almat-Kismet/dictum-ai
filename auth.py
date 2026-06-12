@@ -1,30 +1,29 @@
 import os
+import re
 from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, update
 from passlib.context import CryptContext
 from jose import JWTError, jwt
 from pydantic import BaseModel, EmailStr
 
-# Импортируем твои модели и базу данных
 from database import get_db, User, Clinic
 
-# --- НАСТРОЙКИ БЕЗОПАСНОСТИ ---
 SECRET_KEY = os.getenv("JWT_SECRET", "super_secret_fallback_key")
 ALGORITHM = "HS256"
-# ИЗМЕНЕНО: Токен теперь живет 12 часов (60 минут * 12)
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 12  
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 12  # Токен живет 12 часов
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 
 auth_router = APIRouter(prefix="/auth", tags=["Authentication"])
 
-# --- СХЕМЫ PYDANTIC ---
+# Регулярное выражение для Password Policy: минимум 8 символов, 1 цифра, 1 заглавная, 1 спецсимвол
+PASSWORD_REGEX = re.compile(r"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&#])[A-Za-z\d@$!%*?&#]{8,}$")
 
 class UserCreate(BaseModel):
     email: EmailStr
@@ -33,19 +32,22 @@ class UserCreate(BaseModel):
     specialization: Optional[str] = None
     clinic_id: Optional[str] = None
 
-class TokenResponse(BaseModel):
-    status: str
-    user_id: str
-    role: str
-    clinic_id: Optional[str] = None
-
-# --- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ---
+class ChangePasswordRequest(BaseModel):
+    old_password: str
+    new_password: str
 
 def verify_password(plain_password, hashed_password):
     return pwd_context.verify(plain_password, hashed_password)
 
 def get_password_hash(password):
     return pwd_context.hash(password)
+
+def validate_password_strength(password: str):
+    if not PASSWORD_REGEX.match(password):
+        raise HTTPException(
+            status_code=400, 
+            detail="Пароль должен быть не менее 8 символов, содержать хотя бы одну цифру, одну заглавную букву и один специальный символ (@$!%*?&#)."
+        )
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode = data.copy()
@@ -54,10 +56,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     else:
         expire = datetime.utcnow() + timedelta(minutes=15)
     to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
-
-# --- ОСНОВНЫЕ ФУНКЦИИ ---
+    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 async def get_current_user(
     request: Request, 
@@ -65,10 +64,8 @@ async def get_current_user(
     db: AsyncSession = Depends(get_db)
 ):
     token = token_from_header or request.cookies.get("access_token")
-    
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated (Token missing)")
-    
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         user_id: str = payload.get("sub")
@@ -79,13 +76,14 @@ async def get_current_user(
         
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
-    
     if user is None or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found or inactive")
     return user
 
 @auth_router.post("/register")
 async def register_user(user_data: UserCreate, response: Response, db: AsyncSession = Depends(get_db)):
+    validate_password_strength(user_data.password)
+    
     result = await db.execute(select(User).where(User.email == user_data.email))
     if result.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Email already registered")
@@ -102,7 +100,8 @@ async def register_user(user_data: UserCreate, response: Response, db: AsyncSess
         full_name=user_data.full_name,
         specialization=user_data.specialization, 
         clinic_id=user_data.clinic_id, 
-        role="doctor"
+        role="doctor",
+        is_temporary_password=False  # Самостоятельная регистрация — пароль постоянный
     )
     db.add(new_user)
     await db.commit()
@@ -112,13 +111,8 @@ async def register_user(user_data: UserCreate, response: Response, db: AsyncSess
         data={"sub": str(new_user.id), "role": new_user.role, "clinic_id": new_user.clinic_id}, 
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     )
-    
     response.set_cookie(
-        key="access_token", 
-        value=access_token, 
-        httponly=True, 
-        secure=True, 
-        samesite="none",
+        key="access_token", value=access_token, httponly=True, secure=True, samesite="none",
         max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60
     )
     return {"status": "success", "user_id": str(new_user.id), "role": new_user.role, "access_token": access_token}
@@ -135,23 +129,49 @@ async def login(response: Response, form_data: OAuth2PasswordRequestForm = Depen
         data={"sub": str(user.id), "role": user.role, "clinic_id": user.clinic_id}, 
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     )
-    
     response.set_cookie(
-        key="access_token", 
-        value=access_token, 
-        httponly=True, 
-        secure=True, 
-        samesite="none",
+        key="access_token", value=access_token, httponly=True, secure=True, samesite="none",
         max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60
     )
-    return {"status": "success", "user_id": str(user.id), "role": user.role, "access_token": access_token}
+    return {
+        "status": "success", 
+        "user_id": str(user.id), 
+        "role": user.role, 
+        "access_token": access_token,
+        "is_temporary": user.is_temporary_password
+    }
+
+@auth_router.post("/change-password")
+async def change_password(req_data: ChangePasswordRequest, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    if not verify_password(req_data.old_password, current_user.hashed_password):
+        raise HTTPException(status_code=400, detail="Старый пароль введен неверно.")
+    
+    validate_password_strength(req_data.new_password)
+    
+    new_hashed = get_password_hash(req_data.new_password)
+    await db.execute(
+        update(User).where(User.id == current_user.id).values(hashed_password=new_hashed, is_temporary_password=False)
+    )
+    await db.commit()
+    return {"status": "success", "detail": "Пароль успешно изменен."}
+
+@auth_router.get("/subscription_status")
+async def get_subscription_status(current_user: User = Depends(get_current_user)):
+    # Если даты подписки нет вообще, значит она истекла/не оформлена
+    if not current_user.subscription_expires_at:
+        return {"status": "expired"}
+    
+    # Сравниваем время подписки с текущим UTC-временем сервера
+    if current_user.subscription_expires_at > datetime.utcnow():
+        return {"status": "active"}
+    
+    return {"status": "expired"}
 
 @auth_router.post("/logout")
 async def logout(response: Response):
     response.delete_cookie("access_token", secure=True, samesite="none")
     return {"status": "logged_out"}
 
-# НОВОЕ: Эндпоинт для удаления аккаунта
 @auth_router.delete("/me")
 async def delete_account(response: Response, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     await db.execute(delete(User).where(User.id == current_user.id))
