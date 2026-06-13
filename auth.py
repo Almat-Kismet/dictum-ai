@@ -15,13 +15,14 @@ from database import get_db, User, Clinic
 
 SECRET_KEY = os.getenv("JWT_SECRET", "super_secret_fallback_key")
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 12  
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 12  # Токен живет 12 часов
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 
 auth_router = APIRouter(prefix="/auth", tags=["Authentication"])
 
+# Регулярное выражение для Password Policy: минимум 8 символов, 1 цифра, 1 заглавная, 1 спецсимвол
 PASSWORD_REGEX = re.compile(r"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&#])[A-Za-z\d@$!%*?&#]{8,}$")
 
 class UserCreate(BaseModel):
@@ -100,7 +101,7 @@ async def register_user(user_data: UserCreate, response: Response, db: AsyncSess
         specialization=user_data.specialization, 
         clinic_id=user_data.clinic_id, 
         role="doctor",
-        is_temporary_password=False
+        is_temporary_password=False  # Самостоятельная регистрация — пароль постоянный
     )
     db.add(new_user)
     await db.commit()
@@ -132,16 +133,12 @@ async def login(response: Response, form_data: OAuth2PasswordRequestForm = Depen
         key="access_token", value=access_token, httponly=True, secure=True, samesite="none",
         max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60
     )
-    
-    # ПРОВЕРКА: Извлекаем реальное состояние флага из БД
-    is_temp = getattr(user, 'is_temporary_password', False)
-    
     return {
         "status": "success", 
         "user_id": str(user.id), 
         "role": user.role, 
         "access_token": access_token,
-        "is_temporary": is_temp
+        "is_temporary": user.is_temporary_password
     }
 
 @auth_router.post("/change-password")
@@ -158,18 +155,17 @@ async def change_password(req_data: ChangePasswordRequest, current_user: User = 
     await db.commit()
     return {"status": "success", "detail": "Пароль успешно изменен."}
 
-# ИСПРАВЛЕНО: Теперь эндпоинт называется /subscription_status (через нижнее подчеркивание как в HTML)
-# и возвращает "status": "active" / "expired" для легкой обработки на фронтенде
 @auth_router.get("/subscription_status")
 async def get_subscription_status(current_user: User = Depends(get_current_user)):
+    # Если даты подписки нет вообще, значит она истекла/не оформлена
     if not current_user.subscription_expires_at:
-        return {"status": "expired", "expires_at": None}
+        return {"status": "expired"}
     
-    is_active = current_user.subscription_expires_at > datetime.utcnow()
-    return {
-        "status": "active" if is_active else "expired", 
-        "expires_at": current_user.subscription_expires_at.isoformat()
-    }
+    # Сравниваем время подписки с текущим UTC-временем сервера
+    if current_user.subscription_expires_at > datetime.utcnow():
+        return {"status": "active"}
+    
+    return {"status": "expired"}
 
 @auth_router.post("/logout")
 async def logout(response: Response):
