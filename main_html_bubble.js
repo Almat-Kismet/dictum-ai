@@ -76,27 +76,34 @@ document.addEventListener('visibilitychange', async () => {
     }
 });
 
-// НОВОЕ: Проверка зависших неотправленных аудиофайлов из-за перезагрузки страницы
+// ТОЧЕЧНЫЙ ФИКС: Исправлен нативный синтаксис IndexedDB, чтобы скрипт не падал при загрузке
 window.checkAndUploadCachedAudioOnLoad = async function() {
     try {
         const db = await window.initAudioDB();
         const tx = db.transaction("cached_audio", "readonly");
-        const cached = await tx.objectStore("cached_audio").get("pending_upload");
-        
-        tx.onsuccess = () => {
-            if (cached.result) {
+        const store = tx.objectStore("cached_audio");
+        const request = store.get("pending_upload"); // Оставляем объект запроса
+
+        request.onsuccess = (e) => {
+            const cached = e.target.result;
+            if (cached) {
                 alert("Обнаружена неотправленная запись! Возможно, страница была обновлена во время отправки. Система сейчас автоматически возобновит загрузку аудиофайла.");
-                window.executeUploadWorkflow(cached.result.blob, cached.result.instruction);
+                window.executeUploadWorkflow(cached.blob, cached.instruction);
             } else {
-                // Если кэша нет — выполняем штатное восстановление текста из БД
+                // Если кэша нет — теперь гарантированно идем дальше в базу за текстом
                 window.fetchLatestResult();
             }
+        };
+
+        request.onerror = () => {
+            window.fetchLatestResult();
         };
     } catch (e) {
         window.fetchLatestResult();
     }
 };
 
+// ТОЧЕЧНЫЙ ФИКС: Добавлен setTimeout для Баббла и проверка статуса queued
 window.fetchLatestResult = async function() {
     const token = localStorage.getItem('access_token');
     if (!token) return;
@@ -107,10 +114,13 @@ window.fetchLatestResult = async function() {
         if (response.ok) {
             const data = await response.json();
             if (data.status === 'done' && data.result_text) {
-                if (typeof bubble_fn_save_text === 'function') {
-                    bubble_fn_save_text(data.result_text);
-                }
-            } else if (data.status && data.status.startsWith('processing')) {
+                // Даем Бабблу 400мс раскочегариться после рефреша страницы
+                setTimeout(() => {
+                    if (typeof bubble_fn_save_text === 'function') {
+                        bubble_fn_save_text(data.result_text);
+                    }
+                }, 400);
+            } else if (data.status && (data.status.startsWith('processing') || data.status === 'queued')) {
                 window.pollForResults(data.job_id);
             }
         }
