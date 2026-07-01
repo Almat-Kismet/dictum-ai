@@ -22,31 +22,41 @@ window.isTokenValid = function(token) {
     }
 };
 
-window.syncAuthStatus = () => {
-    const token = localStorage.getItem('access_token');
-    let isLoggedIn = localStorage.getItem('is_logged_in') === 'true';
+window.callBubble = (fnName, value, maxAttempts = 100) => {
+    let attempts = 0;
+    const interval = setInterval(() => {
+        attempts++;
+        const fn = window[fnName];
+        if (typeof fn === 'function') {
+            fn(value);
+            clearInterval(interval);
+        } else if (attempts > maxAttempts) {
+            log(`Error: ${fnName} is not ready.`);
+            clearInterval(interval);
+        }
+    }, 50);
+};
 
-    if (isLoggedIn && !window.isTokenValid(token)) {
+window.syncAuthStatus = () => {
+    const accessToken = localStorage.getItem('access_token');
+    const preAuthToken = localStorage.getItem('pre_auth_token');
+    let isLoggedIn = localStorage.getItem('is_logged_in') === 'true';
+    let authStatus = isLoggedIn ? "true" : "false";
+
+    if (isLoggedIn && !window.isTokenValid(accessToken)) {
         log("Token expired! Forcing local logout.");
         localStorage.clear();
         localStorage.setItem('is_logged_in', 'false');
         isLoggedIn = false;
+        authStatus = "false";
+    } else if (!isLoggedIn && preAuthToken && window.isTokenValid(preAuthToken)) {
+        authStatus = "2fa";
+    } else if (preAuthToken && !window.isTokenValid(preAuthToken)) {
+        localStorage.removeItem('pre_auth_token');
     }
 
-    log(`Syncing status... Target: ${isLoggedIn}`);
-
-    let attempts = 0;
-    const interval = setInterval(() => {
-        attempts++;
-        if (typeof bubble_fn_auth_status === 'function') {
-            bubble_fn_auth_status(isLoggedIn ? "true" : "false");
-            log(`Status synced to Bubble: ${isLoggedIn}`);
-            clearInterval(interval);
-        } else if (attempts > 100) { 
-            log("Error: Bubble function not ready.");
-            clearInterval(interval);
-        }
-    }, 50); 
+    log(`Syncing status... Target: ${authStatus}`);
+    window.callBubble('bubble_fn_auth_status', authStatus);
 };
 
 window.apiLogin = async (email, password) => {
@@ -57,38 +67,30 @@ window.apiLogin = async (email, password) => {
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: new URLSearchParams({ username: email, password: password })
         });
-        
+
+        if (response.status === 423) {
+            alert("Слишком много неудачных попыток. Попробуйте через 15 минут");
+            return "error";
+        }
+
         if (!response.ok) {
             const err = await response.json().catch(() => ({detail: "Login failed"}));
             throw new Error(err.detail || "Неверный логин или пароль");
         }
-        
+
         const data = await response.json();
-        
-        localStorage.clear();
-        localStorage.setItem('is_logged_in', 'true');
-        localStorage.setItem('user_id', data.user_id);
-        if (data.access_token) localStorage.setItem('access_token', data.access_token);
-        
-        // НОВОЕ: Обработка временного пароля
-        if (data.is_temporary === true) {
-            log("Warning: Temporary password detected.");
-            let tAttempts = 0;
-            const tInterval = setInterval(() => {
-                tAttempts++;
-                if (typeof bubble_fn_temp_password === 'function') {
-                    bubble_fn_temp_password("true"); // Открываем попап смены пароля в Bubble
-                    clearInterval(tInterval);
-                } else if (tAttempts > 50) clearInterval(tInterval);
-            }, 50);
+
+        if (data.status === "2fa_required" && data.pre_auth_token) {
+            localStorage.removeItem('access_token');
+            localStorage.removeItem('user_id');
+            localStorage.setItem('pre_auth_token', data.pre_auth_token);
+            localStorage.setItem('is_logged_in', 'false');
+            window.callBubble('bubble_fn_auth_status', "2fa");
+            log("2FA required. Waiting for code verification.");
+            return "2fa";
         }
 
-        if (typeof bubble_fn_auth_status === 'function') bubble_fn_auth_status("true");
-        window.syncAuthStatus();
-        window.apiCheckSubscription(); // Сразу чекаем подписку
-        
-        log("Login success!");
-        return "success";
+        throw new Error("Некорректный ответ сервера при авторизации");
     } catch (err) {
         alert(err.message);
         return "error";
@@ -135,6 +137,62 @@ window.apiRegister = async (email, password, fullName) => {
     }
 };
 
+window.apiVerify2FA = async (code) => {
+    log("Verifying 2FA code...");
+    const preAuthToken = localStorage.getItem('pre_auth_token');
+    if (!preAuthToken) {
+        alert("Сессия подтверждения истекла. Выполните вход заново.");
+        return "error";
+    }
+
+    try {
+        const response = await fetch('https://api.dictum.kz/auth/verify-2fa', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${preAuthToken}`
+            },
+            body: JSON.stringify({ code: String(code).trim() })
+        });
+
+        if (response.status === 423) {
+            alert("Слишком много неудачных попыток. Попробуйте через 15 минут");
+            return "error";
+        }
+
+        if (!response.ok) {
+            const err = await response.json().catch(() => ({detail: "2FA verification failed"}));
+            throw new Error(err.detail || "Неверный код подтверждения");
+        }
+
+        const data = await response.json();
+        localStorage.removeItem('pre_auth_token');
+        localStorage.setItem('is_logged_in', 'true');
+        if (data.access_token) {
+            localStorage.setItem('access_token', data.access_token);
+            try {
+                const payload = JSON.parse(atob(data.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+                if (payload.sub) localStorage.setItem('user_id', payload.sub);
+            } catch (e) {
+                log("Warning: Failed to parse access token payload.");
+            }
+        }
+
+        if (data.is_temporary_password === true) {
+            window.callBubble('bubble_fn_auth_status', "change_password_required");
+        } else {
+            window.callBubble('bubble_fn_auth_status', "true");
+        }
+
+        window.syncAuthStatus();
+        window.apiCheckSubscription();
+        return "success";
+    } catch (err) {
+        alert(err.message);
+        return "error";
+    }
+};
+
 // НОВОЕ: Функция принудительной смены временного пароля врача
 window.apiChangePassword = async (oldPassword, newPassword) => {
     log("Changing temporary password...");
@@ -160,7 +218,7 @@ window.apiChangePassword = async (oldPassword, newPassword) => {
         }
 
         alert("Пароль успешно изменен! Теперь вы можете полноценно использовать систему.");
-        if (typeof bubble_fn_temp_password === 'function') bubble_fn_temp_password("false");
+        window.callBubble('bubble_fn_auth_status', "true");
         return "success";
     } catch (err) {
         alert(err.message);

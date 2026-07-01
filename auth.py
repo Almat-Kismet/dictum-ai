@@ -1,7 +1,12 @@
 import os
 import re
+import random
+import asyncio
+import smtplib
 from datetime import datetime, timedelta
 from typing import Optional
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
 
 from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
@@ -11,11 +16,20 @@ from passlib.context import CryptContext
 from jose import JWTError, jwt
 from pydantic import BaseModel, EmailStr
 
-from database import get_db, User, Clinic
+from database import get_db, User, Clinic, AuthCode, LoginAttempt
 
 SECRET_KEY = os.getenv("JWT_SECRET", "super_secret_fallback_key")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 12  # Токен живет 12 часов
+MAX_FAILED_ATTEMPTS = 5
+LOCKOUT_MINUTES = 15
+PRE_AUTH_TOKEN_MINUTES = 5
+CODE_TTL_MINUTES = 5
+LOCKOUT_MESSAGE = "Слишком много неудачных попыток. Попробуйте через 15 минут"
+SMTP_SERVER = os.getenv("SMTP_SERVER")
+SMTP_PORT = int(os.getenv("SMTP_PORT", 587))
+SMTP_USER = os.getenv("SMTP_USER")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
@@ -35,6 +49,9 @@ class UserCreate(BaseModel):
 class ChangePasswordRequest(BaseModel):
     old_password: str
     new_password: str
+
+class Verify2FARequest(BaseModel):
+    code: str
 
 def verify_password(plain_password, hashed_password):
     return pwd_context.verify(plain_password, hashed_password)
@@ -58,6 +75,74 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode.update({"exp": expire})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
+def create_pre_auth_token(user_id: str):
+    return create_access_token(
+        data={"sub": user_id, "status": "awaiting_2fa"},
+        expires_delta=timedelta(minutes=PRE_AUTH_TOKEN_MINUTES),
+    )
+
+def generate_2fa_code():
+    return f"{random.randint(0, 999999):06d}"
+
+def _send_2fa_email_sync(to_email: str, code: str):
+    if not SMTP_SERVER or not SMTP_USER or not SMTP_PASSWORD:
+        raise HTTPException(status_code=503, detail="Сервис отправки кодов временно недоступен")
+
+    msg = MIMEMultipart()
+    msg["From"] = SMTP_USER
+    msg["To"] = to_email
+    msg["Subject"] = "Код подтверждения входа — Dictum AI"
+    msg.attach(
+        MIMEText(
+            (
+                "Здравствуйте!\n\n"
+                f"Ваш код подтверждения входа в Dictum AI: {code}\n"
+                f"Код действует {CODE_TTL_MINUTES} минут.\n\n"
+                "Если вы не запрашивали вход, просто проигнорируйте это письмо."
+            ),
+            "plain",
+            "utf-8",
+        )
+    )
+
+    with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
+        server.starttls()
+        server.login(SMTP_USER, SMTP_PASSWORD)
+        server.send_message(msg)
+
+async def send_2fa_email(to_email: str, code: str):
+    await asyncio.to_thread(_send_2fa_email_sync, to_email, code)
+
+def ensure_not_locked(attempt: Optional[LoginAttempt]):
+    if attempt and attempt.locked_until and attempt.locked_until > datetime.utcnow():
+        raise HTTPException(status_code=423, detail=LOCKOUT_MESSAGE)
+
+async def record_failed_attempt(db: AsyncSession, user_id: str):
+    now = datetime.utcnow()
+    attempt_result = await db.execute(select(LoginAttempt).where(LoginAttempt.user_id == user_id))
+    attempt = attempt_result.scalar_one_or_none()
+
+    if not attempt:
+        db.add(LoginAttempt(user_id=user_id, attempts=1, last_attempt=now))
+        await db.commit()
+        return
+
+    if attempt.locked_until and attempt.locked_until <= now:
+        attempt.attempts = 1
+        attempt.locked_until = None
+        attempt.last_attempt = now
+    else:
+        attempt.attempts += 1
+        attempt.last_attempt = now
+        if attempt.attempts >= MAX_FAILED_ATTEMPTS:
+            attempt.locked_until = now + timedelta(minutes=LOCKOUT_MINUTES)
+
+    await db.commit()
+
+async def reset_login_attempts(db: AsyncSession, user_id: str):
+    await db.execute(delete(LoginAttempt).where(LoginAttempt.user_id == user_id))
+    await db.commit()
+
 async def get_current_user(
     request: Request, 
     token_from_header: str = Depends(oauth2_scheme), 
@@ -68,6 +153,8 @@ async def get_current_user(
         raise HTTPException(status_code=401, detail="Not authenticated (Token missing)")
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("status") == "awaiting_2fa":
+            raise HTTPException(status_code=401, detail="Pre-auth token not valid for this endpoint")
         user_id: str = payload.get("sub")
         if user_id is None:
             raise HTTPException(status_code=401, detail="Invalid token structure")
@@ -121,24 +208,88 @@ async def register_user(user_data: UserCreate, response: Response, db: AsyncSess
 async def login(response: Response, form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(User).where(User.email == form_data.username))
     user = result.scalar_one_or_none()
-    
-    if not user or not verify_password(form_data.password, user.hashed_password):
+
+    if not user:
         raise HTTPException(status_code=401, detail="Incorrect email or password")
-        
+
+    attempt_result = await db.execute(select(LoginAttempt).where(LoginAttempt.user_id == user.id))
+    ensure_not_locked(attempt_result.scalar_one_or_none())
+
+    if not verify_password(form_data.password, user.hashed_password):
+        await record_failed_attempt(db, str(user.id))
+        raise HTTPException(status_code=401, detail="Incorrect email or password")
+
+    code = generate_2fa_code()
+    expires_at = datetime.utcnow() + timedelta(minutes=CODE_TTL_MINUTES)
+    await db.execute(delete(AuthCode).where(AuthCode.user_id == user.id))
+    db.add(AuthCode(user_id=str(user.id), code=code, expires_at=expires_at))
+    await db.commit()
+
+    await send_2fa_email(user.email, code)
+    pre_auth_token = create_pre_auth_token(str(user.id))
+    return {"status": "2fa_required", "pre_auth_token": pre_auth_token}
+
+@auth_router.post("/verify-2fa")
+async def verify_2fa(
+    req_data: Verify2FARequest,
+    response: Response,
+    token_from_header: str = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_db),
+):
+    if not token_from_header:
+        raise HTTPException(status_code=401, detail="Pre-auth token required")
+
+    try:
+        payload = jwt.decode(token_from_header, SECRET_KEY, algorithms=[ALGORITHM])
+        if payload.get("status") != "awaiting_2fa":
+            raise HTTPException(status_code=401, detail="Invalid pre-auth token")
+        user_id = payload.get("sub")
+        if not user_id:
+            raise HTTPException(status_code=401, detail="Invalid pre-auth token")
+    except JWTError:
+        raise HTTPException(status_code=401, detail="Invalid pre-auth token")
+
+    attempt_result = await db.execute(select(LoginAttempt).where(LoginAttempt.user_id == user_id))
+    ensure_not_locked(attempt_result.scalar_one_or_none())
+
+    user_result = await db.execute(select(User).where(User.id == user_id))
+    user = user_result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+
+    now = datetime.utcnow()
+    code_result = await db.execute(
+        select(AuthCode).where(
+            AuthCode.user_id == user_id,
+            AuthCode.code == req_data.code.strip(),
+            AuthCode.expires_at > now,
+        )
+    )
+    auth_code = code_result.scalar_one_or_none()
+    if not auth_code:
+        await record_failed_attempt(db, user_id)
+        raise HTTPException(status_code=401, detail="Неверный или просроченный код")
+
+    await db.execute(delete(AuthCode).where(AuthCode.user_id == user_id))
+    await db.commit()
+    await reset_login_attempts(db, user_id)
+
     access_token = create_access_token(
-        data={"sub": str(user.id), "role": user.role, "clinic_id": user.clinic_id}, 
-        expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+        data={"sub": str(user.id), "role": user.role, "clinic_id": user.clinic_id},
+        expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
     response.set_cookie(
-        key="access_token", value=access_token, httponly=True, secure=True, samesite="none",
-        max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60
+        key="access_token",
+        value=access_token,
+        httponly=True,
+        secure=True,
+        samesite="none",
+        max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
     return {
-        "status": "success", 
-        "user_id": str(user.id), 
-        "role": user.role, 
         "access_token": access_token,
-        "is_temporary": user.is_temporary_password
+        "token_type": "bearer",
+        "is_temporary_password": user.is_temporary_password,
     }
 
 @auth_router.post("/change-password")

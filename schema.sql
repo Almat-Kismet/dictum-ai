@@ -18,6 +18,7 @@ create table tokens (
 	created_at timestamp not null,
 	constraint tokens_pkey primary key (token)
 );
+
 -- public.users definition
 -- Drop table
 -- DROP TABLE users;
@@ -43,6 +44,38 @@ delete
 create unique index ix_users_email on
 public.users
     using btree (email);
+
+create table auth_codes (
+	id serial4 not null,
+	user_id varchar not null,
+	code varchar(6) not null,
+	expires_at timestamp not null,
+	constraint auth_codes_pkey primary key (id),
+	constraint auth_codes_user_id_fkey foreign key (user_id) references users(id) on
+delete
+    cascade
+);
+
+create index ix_auth_codes_user_id on
+public.auth_codes
+    using btree (user_id);
+
+create table login_attempts (
+	id serial4 not null,
+	user_id varchar not null,
+	attempts int4 default 1 not null,
+	last_attempt timestamp default now() not null,
+	locked_until timestamp null,
+	constraint login_attempts_pkey primary key (id),
+	constraint login_attempts_user_id_key unique (user_id),
+	constraint login_attempts_user_id_fkey foreign key (user_id) references users(id) on
+delete
+    cascade
+);
+
+create index ix_login_attempts_user_id on
+public.login_attempts
+    using btree (user_id);
 -- public.jobs definition
 -- Drop table
 -- DROP TABLE jobs;

@@ -29,7 +29,7 @@ from openai import AsyncOpenAI
 from cryptography.fernet import Fernet
 
 # Подключаем наши модули
-from database import init_db, get_db, AsyncSessionLocal, Job, Log, Token, User
+from database import init_db, get_db, AsyncSessionLocal, Job, Log, Token, User, AuthCode
 from analytics import analytics_router, track_scribe_success, track_result_retrieved
 from auth import auth_router, get_current_user
 
@@ -108,6 +108,9 @@ async def periodic_cleanup():
             async with AsyncSessionLocal() as session:
                 token_cutoff = datetime.utcnow() - timedelta(minutes=5)
                 await session.execute(delete(Token).where(Token.created_at < token_cutoff))
+
+                auth_code_cutoff = datetime.utcnow()
+                await session.execute(delete(AuthCode).where(AuthCode.expires_at < auth_code_cutoff))
                 
                 job_cutoff = datetime.utcnow() - timedelta(minutes=DATA_RETENTION_MINUTES)
                 await session.execute(delete(Job).where(Job.created_at < job_cutoff))
