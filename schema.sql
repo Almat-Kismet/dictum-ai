@@ -18,7 +18,6 @@ create table tokens (
 	created_at timestamp not null,
 	constraint tokens_pkey primary key (token)
 );
-
 -- public.users definition
 -- Drop table
 -- DROP TABLE users;
@@ -44,6 +43,36 @@ delete
 create unique index ix_users_email on
 public.users
     using btree (email);
+-- public.audit_logs definition
+-- Drop table
+-- DROP TABLE audit_logs;
+
+create table audit_logs (
+	id serial4 not null,
+	user_id varchar null,
+	"action" varchar not null,
+	job_id varchar null,
+	ip_address varchar null,
+	user_agent varchar null,
+	details text null,
+	created_at timestamp default now() not null,
+	constraint audit_logs_pkey primary key (id),
+	constraint audit_logs_user_id_fkey foreign key (user_id) references users(id) on
+delete
+    set
+    null
+);
+-- Table Triggers
+
+create trigger audit_logs_append_only before
+delete
+    or
+update
+    on
+    public.audit_logs for each row execute function prevent_append_only_mutation();
+-- public.auth_codes definition
+-- Drop table
+-- DROP TABLE auth_codes;
 
 create table auth_codes (
 	id serial4 not null,
@@ -55,27 +84,6 @@ create table auth_codes (
 delete
     cascade
 );
-
-create index ix_auth_codes_user_id on
-public.auth_codes
-    using btree (user_id);
-
-create table login_attempts (
-	id serial4 not null,
-	user_id varchar not null,
-	attempts int4 default 1 not null,
-	last_attempt timestamp default now() not null,
-	locked_until timestamp null,
-	constraint login_attempts_pkey primary key (id),
-	constraint login_attempts_user_id_key unique (user_id),
-	constraint login_attempts_user_id_fkey foreign key (user_id) references users(id) on
-delete
-    cascade
-);
-
-create index ix_login_attempts_user_id on
-public.login_attempts
-    using btree (user_id);
 -- public.jobs definition
 -- Drop table
 -- DROP TABLE jobs;
@@ -94,6 +102,26 @@ delete
 
 create index ix_jobs_user_id on
 public.jobs
+    using btree (user_id);
+-- public.login_attempts definition
+-- Drop table
+-- DROP TABLE login_attempts;
+
+create table login_attempts (
+	id serial4 not null,
+	user_id varchar not null,
+	attempts int4 default 1 null,
+	last_attempt timestamp not null,
+	locked_until timestamp null,
+	constraint login_attempts_pkey primary key (id),
+	constraint login_attempts_user_id_key unique (user_id),
+	constraint login_attempts_user_id_fkey foreign key (user_id) references users(id) on
+delete
+    cascade
+);
+
+create index ix_login_attempts_user_id on
+public.login_attempts
     using btree (user_id);
 -- public.logs definition
 -- Drop table
@@ -119,7 +147,8 @@ create table logs (
 	constraint logs_pkey primary key (id),
 	constraint logs_user_id_fkey foreign key (user_id) references users(id) on
 delete
-    cascade
+    set
+    null
 );
 
 create index ix_logs_job_id on
@@ -128,4 +157,31 @@ public.logs
 
 create index ix_logs_user_id on
 public.logs
+    using btree (user_id);
+-- Table Triggers
+
+create trigger logs_append_only before
+delete
+    or
+update
+    on
+    public.logs for each row execute function prevent_append_only_mutation();
+-- public.user_sessions definition
+-- Drop table
+-- DROP TABLE user_sessions;
+
+create table user_sessions (
+	id varchar not null,
+	user_id varchar not null,
+	ip_address varchar null,
+	user_agent varchar null,
+	created_at timestamp default now() not null,
+	constraint user_sessions_pkey primary key (id),
+	constraint user_sessions_user_id_fkey foreign key (user_id) references users(id) on
+delete
+    cascade
+);
+
+create index ix_user_sessions_user_id on
+public.user_sessions
     using btree (user_id);

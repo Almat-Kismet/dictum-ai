@@ -176,27 +176,35 @@ async def init_db():
         """
         await conn.execute(text(view_sql))
 
-        append_only_sql = """
-        CREATE OR REPLACE FUNCTION prevent_append_only_mutation()
-        RETURNS TRIGGER AS $$
-        BEGIN
-            RAISE EXCEPTION 'Table % is append-only', TG_TABLE_NAME;
-        END;
-        $$ LANGUAGE plpgsql;
+        append_only_statements = [
+            """
+            CREATE OR REPLACE FUNCTION prevent_append_only_mutation()
+            RETURNS TRIGGER AS $$
+            BEGIN
+                RAISE EXCEPTION 'Table % is append-only', TG_TABLE_NAME;
+            END;
+            $$ LANGUAGE plpgsql;
+            """,
+            "DROP TRIGGER IF EXISTS logs_append_only ON logs;",
+            """
+            CREATE TRIGGER logs_append_only
+                BEFORE UPDATE OR DELETE ON logs
+                FOR EACH ROW
+                EXECUTE PROCEDURE prevent_append_only_mutation();
+            """,
+            "DROP TRIGGER IF EXISTS audit_logs_append_only ON audit_logs;",
+            """
+            CREATE TRIGGER audit_logs_append_only
+                BEFORE UPDATE OR DELETE ON audit_logs
+                FOR EACH ROW
+                EXECUTE PROCEDURE prevent_append_only_mutation();
+            """
+        ]
 
-        DROP TRIGGER IF EXISTS logs_append_only ON logs;
-        CREATE TRIGGER logs_append_only
-            BEFORE UPDATE OR DELETE ON logs
-            FOR EACH ROW
-            EXECUTE PROCEDURE prevent_append_only_mutation();
-
-        DROP TRIGGER IF EXISTS audit_logs_append_only ON audit_logs;
-        CREATE TRIGGER audit_logs_append_only
-            BEFORE UPDATE OR DELETE ON audit_logs
-            FOR EACH ROW
-            EXECUTE PROCEDURE prevent_append_only_mutation();
-        """
-        await conn.execute(text(append_only_sql))
+        # Выполняем каждую команду по очереди, чтобы драйвер не ругался
+        for statement in append_only_statements:
+            if statement.strip():
+                await conn.execute(text(statement))
 
 async def get_db():
     async with AsyncSessionLocal() as session:
