@@ -29,9 +29,10 @@ from openai import AsyncOpenAI
 from cryptography.fernet import Fernet
 
 # Подключаем наши модули
-from database import init_db, get_db, AsyncSessionLocal, Job, Log, Token, User, AuthCode
+from database import init_db, get_db, AsyncSessionLocal, Job, Log, Token, User, AuthCode, create_audit_log
 from analytics import analytics_router, track_scribe_success, track_result_retrieved
 from auth import auth_router, get_current_user
+from audit import audit_router
 
 # --- 1. ENV CHECK ---
 load_dotenv()
@@ -93,6 +94,7 @@ app.add_middleware(
 # Подключаем роутеры
 app.include_router(analytics_router)
 app.include_router(auth_router)
+app.include_router(audit_router)
 
 # --- ИНИЦИАЛИЗАЦИЯ И ФОНОВЫЕ ЗАДАЧИ ---
 @app.on_event("startup")
@@ -339,13 +341,15 @@ async def start_upload(
     job_id = str(uuid.uuid4())
     db.add(Job(job_id=job_id, user_id=current_user.id, status="processing_upload"))
     await db.commit()
+    await create_audit_log(db, request, str(current_user.id), "audio_upload_started", job_id=job_id)
     
     asyncio.create_task(process_job(job_id, temp_path, user_instruction, current_user.id))
     return {"status": "queued", "job_id": job_id}
 
 @app.get("/status/{job_id}")
 async def check_status(
-    job_id: str, 
+    job_id: str,
+    request: Request,
     current_user: User = Depends(get_current_user), 
     db: AsyncSession = Depends(get_db)
 ):
@@ -369,11 +373,13 @@ async def check_status(
             
     if job.status == "done":
         await track_result_retrieved(current_user.id, job_id)
+        await create_audit_log(db, request, str(current_user.id), "result_retrieved", job_id=job_id)
 
     return {"status": job.status, "result_text": text}
 
 @app.get("/jobs/latest")
 async def get_latest_job(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -396,6 +402,11 @@ async def get_latest_job(
             text = cipher_suite.decrypt(latest_job.encrypted_result).decode('utf-8')
         except:
             text = "Decryption Error"
+
+    if latest_job.status == "done":
+        await create_audit_log(
+            db, request, str(current_user.id), "result_retrieved", job_id=latest_job.job_id
+        )
             
     return {
         "job_id": latest_job.job_id,

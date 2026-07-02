@@ -2,6 +2,8 @@ import os
 import uuid
 from datetime import datetime
 from typing import Optional
+
+from fastapi import Request
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import declarative_base, Mapped, mapped_column, relationship
 from sqlalchemy import String, Integer, Float, DateTime, LargeBinary, Text, text, ForeignKey
@@ -49,6 +51,8 @@ class User(Base):
     clinic = relationship("Clinic", back_populates="users")
     jobs = relationship("Job", back_populates="user")
     logs = relationship("Log", back_populates="user")
+    sessions = relationship("UserSession", back_populates="user")
+    audit_logs = relationship("AuditLog", back_populates="user")
 
 class Token(Base):
     __tablename__ = "tokens"
@@ -84,11 +88,36 @@ class Job(Base):
 
     user = relationship("User", back_populates="jobs")
 
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    ip_address: Mapped[str] = mapped_column(String, nullable=False)
+    user_agent: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User", back_populates="sessions")
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(String, ForeignKey("users.id"), index=True)
+    action: Mapped[str] = mapped_column(String, nullable=False)
+    job_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    ip_address: Mapped[str] = mapped_column(String, nullable=False)
+    user_agent: Mapped[str] = mapped_column(String, nullable=False)
+    details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User", back_populates="audit_logs")
+
 class Log(Base):
     __tablename__ = "logs"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     job_id: Mapped[str] = mapped_column(String, index=True)
-    user_id: Mapped[str] = mapped_column(String, ForeignKey("users.id", ondelete="CASCADE"), index=True) 
+    user_id: Mapped[str] = mapped_column(String, ForeignKey("users.id"), index=True)
     status: Mapped[str] = mapped_column(String) 
     duration_sec: Mapped[float] = mapped_column(Float, nullable=True)
     file_size_mb: Mapped[float] = mapped_column(Float, nullable=True)
@@ -104,6 +133,26 @@ class Log(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     user = relationship("User", back_populates="logs")
+
+async def create_audit_log(
+    db: AsyncSession,
+    request: Request,
+    user_id: str,
+    action: str,
+    job_id: Optional[str] = None,
+    details: Optional[str] = None,
+) -> None:
+    ip = request.client.host if request.client else "unknown"
+    ua = request.headers.get("user-agent", "unknown")
+    db.add(AuditLog(
+        user_id=user_id,
+        action=action,
+        job_id=job_id,
+        ip_address=ip,
+        user_agent=ua,
+        details=details,
+    ))
+    await db.commit()
 
 async def init_db():
     async with engine.begin() as conn:
@@ -126,6 +175,28 @@ async def init_db():
         GROUP BY l.user_id, u.clinic_id, u.full_name, u.specialization, DATE_TRUNC('month', l.created_at);
         """
         await conn.execute(text(view_sql))
+
+        append_only_sql = """
+        CREATE OR REPLACE FUNCTION prevent_append_only_mutation()
+        RETURNS TRIGGER AS $$
+        BEGIN
+            RAISE EXCEPTION 'Table % is append-only', TG_TABLE_NAME;
+        END;
+        $$ LANGUAGE plpgsql;
+
+        DROP TRIGGER IF EXISTS logs_append_only ON logs;
+        CREATE TRIGGER logs_append_only
+            BEFORE UPDATE OR DELETE ON logs
+            FOR EACH ROW
+            EXECUTE PROCEDURE prevent_append_only_mutation();
+
+        DROP TRIGGER IF EXISTS audit_logs_append_only ON audit_logs;
+        CREATE TRIGGER audit_logs_append_only
+            BEFORE UPDATE OR DELETE ON audit_logs
+            FOR EACH ROW
+            EXECUTE PROCEDURE prevent_append_only_mutation();
+        """
+        await conn.execute(text(append_only_sql))
 
 async def get_db():
     async with AsyncSessionLocal() as session:

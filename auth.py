@@ -1,5 +1,6 @@
 import os
 import re
+import uuid
 import random
 import asyncio
 import smtplib
@@ -11,16 +12,17 @@ from email.mime.multipart import MIMEMultipart
 from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete, update
+from sqlalchemy import select, delete, update, func
 from passlib.context import CryptContext
 from jose import JWTError, jwt
 from pydantic import BaseModel, EmailStr
 
-from database import get_db, User, Clinic, AuthCode, LoginAttempt
+from database import get_db, User, Clinic, AuthCode, LoginAttempt, UserSession, Job, create_audit_log
 
 SECRET_KEY = os.getenv("JWT_SECRET", "super_secret_fallback_key")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 12  # Токен живет 12 часов
+MAX_ACTIVE_SESSIONS = 2
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_MINUTES = 15
 PRE_AUTH_TOKEN_MINUTES = 5
@@ -72,7 +74,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
         expire = datetime.utcnow() + expires_delta
     else:
         expire = datetime.utcnow() + timedelta(minutes=15)
-    to_encode.update({"exp": expire})
+    to_encode.update({"exp": expire, "session_id": str(uuid.uuid4())})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 def create_pre_auth_token(user_id: str):
@@ -158,8 +160,15 @@ async def get_current_user(
         user_id: str = payload.get("sub")
         if user_id is None:
             raise HTTPException(status_code=401, detail="Invalid token structure")
+        session_id: str = payload.get("session_id")
+        if not session_id:
+            raise HTTPException(status_code=401, detail="Invalid token structure")
     except JWTError as e:
         raise HTTPException(status_code=401, detail=f"Invalid token: {str(e)}")
+
+    session_result = await db.execute(select(UserSession).where(UserSession.id == session_id))
+    if session_result.scalar_one_or_none() is None:
+        raise HTTPException(status_code=401, detail="Unauthorized")
         
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
@@ -168,7 +177,7 @@ async def get_current_user(
     return user
 
 @auth_router.post("/register")
-async def register_user(user_data: UserCreate, response: Response, db: AsyncSession = Depends(get_db)):
+async def register_user(user_data: UserCreate, db: AsyncSession = Depends(get_db)):
     validate_password_strength(user_data.password)
     
     result = await db.execute(select(User).where(User.email == user_data.email))
@@ -194,15 +203,12 @@ async def register_user(user_data: UserCreate, response: Response, db: AsyncSess
     await db.commit()
     await db.refresh(new_user)
 
-    access_token = create_access_token(
-        data={"sub": str(new_user.id), "role": new_user.role, "clinic_id": new_user.clinic_id}, 
-        expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    )
-    response.set_cookie(
-        key="access_token", value=access_token, httponly=True, secure=True, samesite="none",
-        max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60
-    )
-    return {"status": "success", "user_id": str(new_user.id), "role": new_user.role, "access_token": access_token}
+    return {
+        "status": "success",
+        "user_id": str(new_user.id),
+        "role": new_user.role,
+        "detail": "Аккаунт создан. Войдите с email и паролем.",
+    }
 
 @auth_router.post("/login")
 async def login(response: Response, form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(get_db)):
@@ -232,6 +238,7 @@ async def login(response: Response, form_data: OAuth2PasswordRequestForm = Depen
 @auth_router.post("/verify-2fa")
 async def verify_2fa(
     req_data: Verify2FARequest,
+    request: Request,
     response: Response,
     token_from_header: str = Depends(oauth2_scheme),
     db: AsyncSession = Depends(get_db),
@@ -274,10 +281,32 @@ async def verify_2fa(
     await db.commit()
     await reset_login_attempts(db, user_id)
 
+    session_count_result = await db.execute(
+        select(func.count()).select_from(UserSession).where(UserSession.user_id == user.id)
+    )
+    if session_count_result.scalar_one() >= MAX_ACTIVE_SESSIONS:
+        raise HTTPException(
+            status_code=403,
+            detail="Достигнут лимит устройств. Выйдите из аккаунта на другом устройстве.",
+        )
+
     access_token = create_access_token(
         data={"sub": str(user.id), "role": user.role, "clinic_id": user.clinic_id},
         expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
     )
+    payload = jwt.decode(access_token, SECRET_KEY, algorithms=[ALGORITHM])
+    session_id = payload["session_id"]
+    ip_address = request.client.host if request.client else "unknown"
+    user_agent = request.headers.get("user-agent", "unknown")
+    db.add(UserSession(
+        id=session_id,
+        user_id=str(user.id),
+        ip_address=ip_address,
+        user_agent=user_agent,
+    ))
+    await db.commit()
+    await create_audit_log(db, request, str(user.id), "login_success")
+
     response.set_cookie(
         key="access_token",
         value=access_token,
@@ -293,7 +322,12 @@ async def verify_2fa(
     }
 
 @auth_router.post("/change-password")
-async def change_password(req_data: ChangePasswordRequest, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def change_password(
+    req_data: ChangePasswordRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     if not verify_password(req_data.old_password, current_user.hashed_password):
         raise HTTPException(status_code=400, detail="Старый пароль введен неверно.")
     
@@ -304,6 +338,7 @@ async def change_password(req_data: ChangePasswordRequest, current_user: User = 
         update(User).where(User.id == current_user.id).values(hashed_password=new_hashed, is_temporary_password=False)
     )
     await db.commit()
+    await create_audit_log(db, request, str(current_user.id), "password_changed")
     return {"status": "success", "detail": "Пароль успешно изменен."}
 
 @auth_router.get("/subscription_status")
@@ -319,13 +354,45 @@ async def get_subscription_status(current_user: User = Depends(get_current_user)
     return {"status": "expired"}
 
 @auth_router.post("/logout")
-async def logout(response: Response):
+async def logout(
+    request: Request,
+    response: Response,
+    token_from_header: str = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_db),
+):
+    token = token_from_header or request.cookies.get("access_token")
+    if token:
+        try:
+            payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+            session_id = payload.get("session_id")
+            user_id = payload.get("sub")
+            if session_id:
+                await db.execute(delete(UserSession).where(UserSession.id == session_id))
+                await db.commit()
+            if user_id and payload.get("status") != "awaiting_2fa":
+                await create_audit_log(db, request, user_id, "logout")
+        except JWTError:
+            pass
+
     response.delete_cookie("access_token", secure=True, samesite="none")
     return {"status": "logged_out"}
 
 @auth_router.delete("/me")
-async def delete_account(response: Response, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    await db.execute(delete(User).where(User.id == current_user.id))
+async def delete_account(
+    request: Request,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await db.execute(delete(Job).where(Job.user_id == current_user.id))
+    await db.execute(delete(UserSession).where(UserSession.user_id == current_user.id))
+    await db.execute(
+        update(User).where(User.id == current_user.id).values(
+            is_active=False,
+            email=f"{current_user.email}_deleted_{current_user.id}",
+        )
+    )
     await db.commit()
+    await create_audit_log(db, request, str(current_user.id), "account_deleted")
     response.delete_cookie("access_token", secure=True, samesite="none")
     return {"status": "account_deleted"}
