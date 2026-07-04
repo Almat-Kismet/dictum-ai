@@ -198,7 +198,7 @@ async def register_user(user_data: UserCreate, db: AsyncSession = Depends(get_db
         specialization=user_data.specialization, 
         clinic_id=user_data.clinic_id, 
         role="doctor",
-        is_temporary_password=False  # Самостоятельная регистрация — пароль постоянный
+        is_temporary_password=False
     )
     db.add(new_user)
     await db.commit()
@@ -257,6 +257,7 @@ async def verify_2fa(
     except JWTError:
         raise HTTPException(status_code=401, detail="Invalid pre-auth token")
 
+    # ИСПРАВЛЕНО: убрали `.login_attempts.` 
     attempt_result = await db.execute(select(LoginAttempt).where(LoginAttempt.user_id == user_id))
     ensure_not_locked(attempt_result.scalar_one_or_none())
 
@@ -266,10 +267,16 @@ async def verify_2fa(
         raise HTTPException(status_code=401, detail="User not found")
 
     now = datetime.utcnow()
+    
+    # Оборонительный фикс: восстанавливаем ведущие нули, если они вдруг потерялись по дороге
+    input_code = req_data.code.strip()
+    if input_code.isdigit() and len(input_code) < 6:
+        input_code = input_code.zfill(6)
+
     code_result = await db.execute(
         select(AuthCode).where(
             AuthCode.user_id == user_id,
-            AuthCode.code == req_data.code.strip(),
+            AuthCode.code == input_code,
             AuthCode.expires_at > now,
         )
     )
@@ -278,17 +285,14 @@ async def verify_2fa(
         await record_failed_attempt(db, user_id)
         raise HTTPException(status_code=401, detail="Неверный или просроченный код")
 
-    await db.execute(delete(AuthCode).where(AuthCode.user_id == user_id))
-    await db.commit()
-    await reset_login_attempts(db, user_id)
-
-    # Если фронтенд указал сессию для «выбивания» — удаляем её до проверки лимита
+    # Если фронтенд указал сессию для «выбивания» — удаляем её ДО проверки лимита
     if req_data.kick_session_id:
         await db.execute(
             delete(UserSession).where(UserSession.id == req_data.kick_session_id)
         )
         await db.commit()
 
+    # Проверяем лимит сессий ДО ТОГО, как удалить AuthCode из базы
     session_count_result = await db.execute(
         select(func.count()).select_from(UserSession).where(UserSession.user_id == user.id)
     )
@@ -309,6 +313,11 @@ async def verify_2fa(
                 for s in sessions
             ],
         }
+
+    # Удаляем код и сбрасываем попытки только тогда, когда лимит успешно пройден!
+    await db.execute(delete(AuthCode).where(AuthCode.user_id == user_id))
+    await db.commit()
+    await reset_login_attempts(db, user_id)
 
     access_token = create_access_token(
         data={"sub": str(user.id), "role": user.role, "clinic_id": user.clinic_id},
@@ -363,14 +372,10 @@ async def change_password(
 
 @auth_router.get("/subscription_status")
 async def get_subscription_status(current_user: User = Depends(get_current_user)):
-    # Если даты подписки нет вообще, значит она истекла/не оформлена
     if not current_user.subscription_expires_at:
         return {"status": "expired"}
-    
-    # Сравниваем время подписки с текущим UTC-временем сервера
     if current_user.subscription_expires_at > datetime.utcnow():
         return {"status": "active"}
-    
     return {"status": "expired"}
 
 @auth_router.post("/logout")
@@ -404,15 +409,12 @@ async def delete_account(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    # Обезличиваем все джобы пользователя: стираем медицинские данные, сохраняем записи для логов
     await db.execute(
         update(Job)
         .where(Job.user_id == current_user.id)
         .values(encrypted_result=None, status="anonymized")
     )
-    # Удаляем все активные сессии
     await db.execute(delete(UserSession).where(UserSession.user_id == current_user.id))
-    # Полная анонимизация аккаунта: стираем PII, генерируем уникальный фиктивный email
     await db.execute(
         update(User).where(User.id == current_user.id).values(
             full_name="Удаленный пользователь",
