@@ -54,6 +54,7 @@ class ChangePasswordRequest(BaseModel):
 
 class Verify2FARequest(BaseModel):
     code: str
+    kick_session_id: Optional[str] = None
 
 def verify_password(plain_password, hashed_password):
     return pwd_context.verify(plain_password, hashed_password)
@@ -281,14 +282,33 @@ async def verify_2fa(
     await db.commit()
     await reset_login_attempts(db, user_id)
 
+    # Если фронтенд указал сессию для «выбивания» — удаляем её до проверки лимита
+    if req_data.kick_session_id:
+        await db.execute(
+            delete(UserSession).where(UserSession.id == req_data.kick_session_id)
+        )
+        await db.commit()
+
     session_count_result = await db.execute(
         select(func.count()).select_from(UserSession).where(UserSession.user_id == user.id)
     )
     if session_count_result.scalar_one() >= MAX_ACTIVE_SESSIONS:
-        raise HTTPException(
-            status_code=403,
-            detail="Достигнут лимит устройств. Выйдите из аккаунта на другом устройстве.",
+        sessions_result = await db.execute(
+            select(UserSession).where(UserSession.user_id == user.id)
         )
+        sessions = sessions_result.scalars().all()
+        return {
+            "status": "session_limit_exceeded",
+            "active_sessions": [
+                {
+                    "id": s.id,
+                    "ip_address": s.ip_address,
+                    "user_agent": s.user_agent,
+                    "created_at": s.created_at.isoformat(),
+                }
+                for s in sessions
+            ],
+        }
 
     access_token = create_access_token(
         data={"sub": str(user.id), "role": user.role, "clinic_id": user.clinic_id},
@@ -384,12 +404,21 @@ async def delete_account(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await db.execute(delete(Job).where(Job.user_id == current_user.id))
+    # Обезличиваем все джобы пользователя: стираем медицинские данные, сохраняем записи для логов
+    await db.execute(
+        update(Job)
+        .where(Job.user_id == current_user.id)
+        .values(encrypted_result=None, status="anonymized")
+    )
+    # Удаляем все активные сессии
     await db.execute(delete(UserSession).where(UserSession.user_id == current_user.id))
+    # Полная анонимизация аккаунта: стираем PII, генерируем уникальный фиктивный email
     await db.execute(
         update(User).where(User.id == current_user.id).values(
+            full_name="Удаленный пользователь",
+            specialization=None,
             is_active=False,
-            email=f"{current_user.email}_deleted_{current_user.id}",
+            email=f"deleted_{uuid.uuid4()}@deleted.dictum.kz",
         )
     )
     await db.commit()
