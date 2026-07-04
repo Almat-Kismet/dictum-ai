@@ -38,6 +38,13 @@ window.callBubble = (fnName, value, maxAttempts = 100) => {
 };
 
 window.syncAuthStatus = () => {
+    // ИСПРАВЛЕНО: Если висит флаг обязательной смены пароля, жестко держим этот статус
+    if (localStorage.getItem('requires_password_change') === 'true') {
+        log("Syncing status... Target: change_password_required");
+        window.callBubble('bubble_fn_auth_status', "change_password_required");
+        return;
+    }
+
     const accessToken = localStorage.getItem('access_token');
     const preAuthToken = localStorage.getItem('pre_auth_token');
     let isLoggedIn = localStorage.getItem('is_logged_in') === 'true';
@@ -98,9 +105,8 @@ window.apiLogin = async (email, password) => {
 };
 
 window.apiRegister = async (email, password, fullName) => {
-    log("Starting registration...");
+    log("Starting registration via Admin panel context...");
     
-    // Проверяем политику надежности пароля перед отправкой
     if (!window.validatePasswordPolicy(password)) {
         alert("Пароль не соответствует требованиям безопасности!\n\nТребования:\n- Длина не менее 8 символов\n- Хотя бы одна цифра\n- Хотя бы одна заглавная буква\n- Хотя бы один специальный символ (@$!%*?&#)");
         return "error";
@@ -118,18 +124,8 @@ window.apiRegister = async (email, password, fullName) => {
             throw new Error(error.detail || "Ошибка регистрации");
         }
         
-        const data = await response.json();
-        
-        localStorage.clear();
-        localStorage.setItem('is_logged_in', 'true');
-        localStorage.setItem('user_id', data.user_id);
-        if (data.access_token) localStorage.setItem('access_token', data.access_token);
-        
-        if (typeof bubble_fn_auth_status === 'function') bubble_fn_auth_status("true");
-        window.syncAuthStatus();
-        window.apiCheckSubscription();
-        
-        log("Registration success!");
+        // ИСПРАВЛЕНО: Так как регистрация административная, мы не логиним текущую сессию автоматически
+        alert("Врач успешно зарегистрирован в системе Dictum AI.");
         return "success";
     } catch (err) {
         alert(err.message);
@@ -137,7 +133,54 @@ window.apiRegister = async (email, password, fullName) => {
     }
 };
 
-window.apiVerify2FA = async (code) => {
+// НОВОЕ: Функция рендеринга окна выбора сессий при превышении лимита устройств
+window.showSessionLimitModal = function(activeSessions, verificationCode) {
+    // Удаляем старый модал, если он вдруг остался
+    const oldModal = document.getElementById('dictum-session-modal');
+    if (oldModal) oldModal.remove();
+
+    const modalOverlay = document.createElement('div');
+    modalOverlay.id = 'dictum-session-modal';
+    modalOverlay.style = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.6);display:flex;justify-content:center;align-items:center;z-index:99999;font-family:sans-serif;padding:20px;box-sizing:border-box;';
+
+    let sessionsHtml = '';
+    activeSessions.forEach(session => {
+        // Форматируем дату
+        const date = new Date(session.created_at).toLocaleString('ru-RU', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
+        sessionsHtml += `
+            <div style="background:#f4f6f9;padding:12px;border-radius:8px;margin-bottom:12px;display:flex;flex-direction:column;gap:4px;border:1px solid #e1e4e8;">
+                <span style="font-size:14px;font-weight:bold;color:#1f2d3d;word-break:break-word;">${session.user_agent}</span>
+                <span style="font-size:12px;color:#5a6e85;">IP: ${session.ip_address} — Активен с ${date}</span>
+                <button onclick="window.apiKickAndRetry('${session.id}', '${verificationCode}')" style="margin-top:6px;background:#ef4444;color:white;border:none;padding:8px 12px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;transition:0.2s;" onmouseover="this.style.background='#dc2626'" onmouseout="this.style.background='#ef4444'">
+                    Завершить эту сессию
+                </button>
+            </div>
+        `;
+    });
+
+    modalOverlay.innerHTML = `
+        <div style="background:white;padding:24px;border-radius:16px;max-width:450px;width:100%;box-shadow:0 10px 25px rgba(0,0,0,0.15);box-sizing:border-box;">
+            <h3 style="margin-top:0;margin-bottom:8px;color:#1f2d3d;font-size:18px;">Превышен лимит устройств</h3>
+            <p style="font-size:14px;color:#5a6e85;margin-bottom:16px;line-height:1.4;">Вы уже вошли в аккаунт с других устройств. Чтобы войти здесь, выберите сессию, которую необходимо завершить:</p>
+            <div style="max-height:280px;overflow-y:auto;margin-bottom:16px;padding-right:4px;">
+                ${sessionsHtml}
+            </div>
+            <button onclick="document.getElementById('dictum-session-modal').remove()" style="width:100%;background:#e1e4e8;color:#4a5568;border:none;padding:10px;border-radius:8px;cursor:pointer;font-size:14px;font-weight:600;">Отмена</button>
+        </div>
+    `;
+
+    document.body.appendChild(modalOverlay);
+};
+
+// НОВОЕ: Вспомогательная функция отправки повторного запроса с ID удаляемой сессии
+window.apiKickAndRetry = async (kickSessionId, code) => {
+    const modal = document.getElementById('dictum-session-modal');
+    if (modal) modal.remove();
+    log(`Kicking session ${kickSessionId} and retrying verification...`);
+    await window.apiVerify2FA(code, kickSessionId);
+};
+
+window.apiVerify2FA = async (code, kickSessionId = null) => {
     log("Verifying 2FA code...");
     const preAuthToken = localStorage.getItem('pre_auth_token');
     if (!preAuthToken) {
@@ -146,13 +189,18 @@ window.apiVerify2FA = async (code) => {
     }
 
     try {
+        const bodyData = { code: String(code).trim() };
+        if (kickSessionId) {
+            bodyData.kick_session_id = kickSessionId;
+        }
+
         const response = await fetch('https://api.dictum.kz/auth/verify-2fa', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${preAuthToken}`
             },
-            body: JSON.stringify({ code: String(code).trim() })
+            body: JSON.stringify(bodyData)
         });
 
         if (response.status === 423) {
@@ -160,12 +208,25 @@ window.apiVerify2FA = async (code) => {
             return "error";
         }
 
-        if (!response.ok) {
-            const err = await response.json().catch(() => ({detail: "2FA verification failed"}));
-            throw new Error(err.detail || "Неверный код подтверждения");
+        // БЕЗОПАСНЫЙ ПАРСИНГ: Защита от HTML-страниц (ошибок 502/504) вместо JSON
+        let data;
+        try {
+            data = await response.json();
+        } catch (e) {
+            alert("Сервер временно недоступен (ошибка авторизации). Пожалуйста, попробуйте позже.");
+            return "error";
         }
 
-        const data = await response.json();
+        // ИСПРАВЛЕНО: Обработка превышения лимита сессий с выводом списка устройств
+        if (response.status === 200 && data.status === "session_limit_exceeded") {
+            window.showSessionLimitModal(data.active_sessions, code);
+            return "session_limit_exceeded";
+        }
+
+        if (!response.ok) {
+            throw new Error(data.detail || "Неверный код подтверждения");
+        }
+
         localStorage.removeItem('pre_auth_token');
         localStorage.setItem('is_logged_in', 'true');
         if (data.access_token) {
@@ -178,9 +239,12 @@ window.apiVerify2FA = async (code) => {
             }
         }
 
+        // ИСПРАВЛЕНО: Выставляем жесткий флаг для syncAuthStatus, чтобы статус не сбрасывался в "true"
         if (data.is_temporary_password === true) {
+            localStorage.setItem('requires_password_change', 'true');
             window.callBubble('bubble_fn_auth_status', "change_password_required");
         } else {
+            localStorage.removeItem('requires_password_change');
             window.callBubble('bubble_fn_auth_status', "true");
         }
 
@@ -193,7 +257,6 @@ window.apiVerify2FA = async (code) => {
     }
 };
 
-// НОВОЕ: Функция принудительной смены временного пароля врача
 window.apiChangePassword = async (oldPassword, newPassword) => {
     log("Changing temporary password...");
     if (!window.validatePasswordPolicy(newPassword)) {
@@ -217,8 +280,11 @@ window.apiChangePassword = async (oldPassword, newPassword) => {
             throw new Error(err.detail || "Не удалось изменить пароль.");
         }
 
+        // ИСПРАВЛЕНО: Снимаем жесткий локальный блок, так как пароль успешно обновлен
+        localStorage.removeItem('requires_password_change');
         alert("Пароль успешно изменен! Теперь вы можете полноценно использовать систему.");
         window.callBubble('bubble_fn_auth_status', "true");
+        window.syncAuthStatus();
         return "success";
     } catch (err) {
         alert(err.message);
@@ -226,7 +292,6 @@ window.apiChangePassword = async (oldPassword, newPassword) => {
     }
 };
 
-// НОВОЕ: Функция проверки подписки для вызова из Bubble-воркфлоу или при входе
 window.apiCheckSubscription = async () => {
     const token = localStorage.getItem('access_token');
     if (!token) return;
@@ -241,7 +306,7 @@ window.apiCheckSubscription = async () => {
             const subInterval = setInterval(() => {
                 subAttempts++;
                 if (typeof bubble_fn_subscription_status === 'function') {
-                    bubble_fn_subscription_status(data.status); // Передает "active" или "expired" в Баббл
+                    bubble_fn_subscription_status(data.status);
                     clearInterval(subInterval);
                 } else if (subAttempts > 50) clearInterval(subInterval);
             }, 50);
@@ -263,6 +328,7 @@ window.apiLogout = async () => {
     
     localStorage.clear();
     localStorage.setItem('is_logged_in', 'false');
+    localStorage.removeItem('requires_password_change');
     
     if (typeof bubble_fn_auth_status === 'function') bubble_fn_auth_status("false");
     window.syncAuthStatus();
@@ -287,6 +353,7 @@ window.apiDeleteAccount = async () => {
 
         localStorage.clear();
         localStorage.setItem('is_logged_in', 'false');
+        localStorage.removeItem('requires_password_change');
         if (typeof bubble_fn_auth_status === 'function') bubble_fn_auth_status("false");
         window.syncAuthStatus();
         
@@ -299,6 +366,5 @@ window.apiDeleteAccount = async () => {
 };
 
 window.syncAuthStatus();
-// Принудительно проверяем подписку при инициализации элемента
 setTimeout(window.apiCheckSubscription, 500);
 </script>
