@@ -99,7 +99,7 @@ app.include_router(audit_router)
 # --- ИНИЦИАЛИЗАЦИЯ И ФОНОВЫЕ ЗАДАЧИ ---
 @app.on_event("startup")
 async def startup_event():
-    await init_db()
+    # await init_db()
     asyncio.create_task(periodic_cleanup())
     logging.info("MedScribe service started")
 
