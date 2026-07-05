@@ -39,7 +39,7 @@ load_dotenv()
 
 REQUIRED_ENV_VARS = [
     "OPENAI_API_KEY", "GROQ_API_KEY", "DATABASE_URL", 
-    "ENCRYPTION_KEY", "FRONTEND_URL"
+    "ENCRYPTION_KEY", "FRONTEND_URL", "JWT_SECRET"
 ]
 missing_vars = [var for var in REQUIRED_ENV_VARS if not os.getenv(var)]
 if missing_vars:

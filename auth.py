@@ -19,7 +19,9 @@ from pydantic import BaseModel, EmailStr
 
 from database import get_db, User, Clinic, AuthCode, LoginAttempt, UserSession, Job, create_audit_log
 
-SECRET_KEY = os.getenv("JWT_SECRET", "super_secret_fallback_key")
+SECRET_KEY = os.getenv("JWT_SECRET")
+if not SECRET_KEY:
+    raise RuntimeError("CRITICAL ERROR: Missing environment variable: JWT_SECRET")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 12  # Токен живет 12 часов
 MAX_ACTIVE_SESSIONS = 2
