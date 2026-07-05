@@ -3,11 +3,8 @@ import re
 import uuid
 import random
 import asyncio
-import smtplib
 from datetime import datetime, timedelta
 from typing import Optional
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
 
 from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
@@ -17,7 +14,8 @@ from passlib.context import CryptContext
 from jose import JWTError, jwt
 from pydantic import BaseModel, EmailStr
 
-from database import get_db, User, Clinic, AuthCode, LoginAttempt, UserSession, Job, create_audit_log
+from database import get_db, User, Clinic, AuthCode, LoginAttempt, UserSession, Job, create_audit_log, get_client_info
+from email_utils import smtp_is_configured, send_email_sync
 
 SECRET_KEY = os.getenv("JWT_SECRET", "super_secret_fallback_key")
 ALGORITHM = "HS256"
@@ -28,10 +26,6 @@ LOCKOUT_MINUTES = 15
 PRE_AUTH_TOKEN_MINUTES = 5
 CODE_TTL_MINUTES = 5
 LOCKOUT_MESSAGE = "Слишком много неудачных попыток. Попробуйте через 15 минут"
-SMTP_SERVER = os.getenv("SMTP_SERVER")
-SMTP_PORT = int(os.getenv("SMTP_PORT", 587))
-SMTP_USER = os.getenv("SMTP_USER")
-SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
@@ -87,31 +81,24 @@ def create_pre_auth_token(user_id: str):
 def generate_2fa_code():
     return f"{random.randint(0, 999999):06d}"
 
-def _send_2fa_email_sync(to_email: str, code: str):
-    if not SMTP_SERVER or not SMTP_USER or not SMTP_PASSWORD:
-        raise HTTPException(status_code=503, detail="Сервис отправки кодов временно недоступен")
-
-    msg = MIMEMultipart()
-    msg["From"] = SMTP_USER
-    msg["To"] = to_email
-    msg["Subject"] = "Код подтверждения входа — Dictum AI"
-    msg.attach(
-        MIMEText(
-            (
-                "Здравствуйте!\n\n"
-                f"Ваш код подтверждения входа в Dictum AI: {code}\n"
-                f"Код действует {CODE_TTL_MINUTES} минут.\n\n"
-                "Если вы не запрашивали вход, просто проигнорируйте это письмо."
-            ),
-            "plain",
-            "utf-8",
-        )
+def subscription_is_active(user: User) -> bool:
+    """True when the user has a subscription that has not yet expired."""
+    return bool(
+        user.subscription_expires_at
+        and user.subscription_expires_at > datetime.utcnow()
     )
 
-    with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
-        server.starttls()
-        server.login(SMTP_USER, SMTP_PASSWORD)
-        server.send_message(msg)
+def _send_2fa_email_sync(to_email: str, code: str):
+    if not smtp_is_configured():
+        raise HTTPException(status_code=503, detail="Сервис отправки кодов временно недоступен")
+
+    body = (
+        "Здравствуйте!\n\n"
+        f"Ваш код подтверждения входа в Dictum AI: {code}\n"
+        f"Код действует {CODE_TTL_MINUTES} минут.\n\n"
+        "Если вы не запрашивали вход, просто проигнорируйте это письмо."
+    )
+    send_email_sync(to_email, "Код подтверждения входа — Dictum AI", body)
 
 async def send_2fa_email(to_email: str, code: str):
     await asyncio.to_thread(_send_2fa_email_sync, to_email, code)
@@ -325,8 +312,7 @@ async def verify_2fa(
     )
     payload = jwt.decode(access_token, SECRET_KEY, algorithms=[ALGORITHM])
     session_id = payload["session_id"]
-    ip_address = request.client.host if request.client else "unknown"
-    user_agent = request.headers.get("user-agent", "unknown")
+    ip_address, user_agent = get_client_info(request)
     db.add(UserSession(
         id=session_id,
         user_id=str(user.id),
@@ -372,11 +358,7 @@ async def change_password(
 
 @auth_router.get("/subscription_status")
 async def get_subscription_status(current_user: User = Depends(get_current_user)):
-    if not current_user.subscription_expires_at:
-        return {"status": "expired"}
-    if current_user.subscription_expires_at > datetime.utcnow():
-        return {"status": "active"}
-    return {"status": "expired"}
+    return {"status": "active" if subscription_is_active(current_user) else "expired"}
 
 @auth_router.post("/logout")
 async def logout(

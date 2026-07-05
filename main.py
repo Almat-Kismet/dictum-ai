@@ -7,11 +7,8 @@ import uuid
 import tempfile
 import time
 import hashlib
-import smtplib
 from typing import Optional
 from datetime import datetime, timedelta
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
 
 import httpx
 from dotenv import load_dotenv
@@ -31,8 +28,9 @@ from cryptography.fernet import Fernet
 # Подключаем наши модули
 from database import init_db, get_db, AsyncSessionLocal, Job, Log, Token, User, AuthCode, UserSession, create_audit_log
 from analytics import analytics_router, track_scribe_success, track_result_retrieved
-from auth import auth_router, get_current_user
+from auth import auth_router, get_current_user, subscription_is_active
 from audit import audit_router
+from email_utils import smtp_is_configured, send_email_sync
 
 # --- 1. ENV CHECK ---
 load_dotenv()
@@ -52,10 +50,6 @@ FRONTEND_URL = os.getenv("FRONTEND_URL")
 
 # Email Alerts
 ALERT_EMAIL = os.getenv("ALERT_EMAIL")
-SMTP_SERVER = os.getenv("SMTP_SERVER")
-SMTP_PORT = int(os.getenv("SMTP_PORT", 587))
-SMTP_USER = os.getenv("SMTP_USER")
-SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
 
 # Лимиты
 MAX_FILE_SIZE_MB = 40
@@ -126,19 +120,20 @@ async def periodic_cleanup():
 
 # --- HELPERS ---
 async def send_error_email(subject: str, body: str):
-    if not ALERT_EMAIL or not SMTP_SERVER: return
+    if not ALERT_EMAIL or not smtp_is_configured(): return
     try:
-        msg = MIMEMultipart()
-        msg['From'] = SMTP_USER
-        msg['To'] = ALERT_EMAIL
-        msg['Subject'] = f"[MedScribe] {subject}"
-        msg.attach(MIMEText(body, 'plain'))
-        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
-            server.starttls()
-            server.login(SMTP_USER, SMTP_PASSWORD)
-            server.send_message(msg)
+        send_email_sync(ALERT_EMAIL, f"[MedScribe] {subject}", body)
     except Exception as e:
         logging.error(f"Failed to send alert email: {e}")
+
+def decrypt_result(encrypted_blob: Optional[bytes]) -> Optional[str]:
+    """Decrypt a stored job result, returning None when empty."""
+    if not encrypted_blob:
+        return None
+    try:
+        return cipher_suite.decrypt(encrypted_blob).decode('utf-8')
+    except Exception:
+        return "Decryption Error"
 
 def validate_instruction(text: str):
     if len(text) > MAX_INSTRUCTION_LENGTH:
@@ -300,7 +295,7 @@ async def get_upload_token(
     db: AsyncSession = Depends(get_db)
 ):
     # ИЗМЕНЕНО: Жесткий блок генерации токена загрузки, если подписка врача истекла
-    if not current_user.subscription_expires_at or current_user.subscription_expires_at < datetime.utcnow():
+    if not subscription_is_active(current_user):
         raise HTTPException(status_code=402, detail="У вас нет активной подписки MedScribe. Пожалуйста, продлите доступ.")
 
     new_token = str(uuid.uuid4())
@@ -319,7 +314,7 @@ async def start_upload(
     db: AsyncSession = Depends(get_db)
 ):
     # ИЗМЕНЕНО: Дублирующая серверная защита от прямой заливки файлов в обход токена
-    if not current_user.subscription_expires_at or current_user.subscription_expires_at < datetime.utcnow():
+    if not subscription_is_active(current_user):
         raise HTTPException(status_code=402, detail="У вас нет активной подписки MedScribe. Доступ заблокирован.")
 
     token_record = await db.execute(select(Token).where(Token.token == x_upload_token))
@@ -367,13 +362,8 @@ async def check_status(
     if age_minutes > DATA_RETENTION_MINUTES:
         raise HTTPException(status_code=410, detail="Job expired")
     
-    text = None
-    if job.encrypted_result:
-        try:
-            text = cipher_suite.decrypt(job.encrypted_result).decode('utf-8')
-        except:
-            text = "Decryption Error"
-            
+    text = decrypt_result(job.encrypted_result)
+
     if job.status == "done":
         await track_result_retrieved(current_user.id, job_id)
         await create_audit_log(db, request, str(current_user.id), "result_retrieved", job_id=job_id)
@@ -399,12 +389,7 @@ async def get_latest_job(
     if not latest_job:
         return {"status": "not_found", "result_text": None}
     
-    text = None
-    if latest_job.encrypted_result:
-        try:
-            text = cipher_suite.decrypt(latest_job.encrypted_result).decode('utf-8')
-        except:
-            text = "Decryption Error"
+    text = decrypt_result(latest_job.encrypted_result)
 
     if latest_job.status == "done":
         await create_audit_log(

@@ -134,6 +134,12 @@ class Log(Base):
 
     user = relationship("User", back_populates="logs")
 
+def get_client_info(request: Request) -> tuple[str, str]:
+    """Return the (ip_address, user_agent) for a request, with safe fallbacks."""
+    ip = request.client.host if request.client else "unknown"
+    ua = request.headers.get("user-agent", "unknown")
+    return ip, ua
+
 async def create_audit_log(
     db: AsyncSession,
     request: Request,
@@ -142,8 +148,7 @@ async def create_audit_log(
     job_id: Optional[str] = None,
     details: Optional[str] = None,
 ) -> None:
-    ip = request.client.host if request.client else "unknown"
-    ua = request.headers.get("user-agent", "unknown")
+    ip, ua = get_client_info(request)
     db.add(AuditLog(
         user_id=user_id,
         action=action,
