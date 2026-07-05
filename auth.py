@@ -3,6 +3,7 @@ import re
 import uuid
 import random
 import asyncio
+import logging
 import smtplib
 from datetime import datetime, timedelta
 from typing import Optional
@@ -396,8 +397,8 @@ async def logout(
                 await db.commit()
             if user_id and payload.get("status") != "awaiting_2fa":
                 await create_audit_log(db, request, user_id, "logout")
-        except JWTError:
-            pass
+        except JWTError as e:
+            logging.warning(f"Logout with invalid/expired token: {e}")
 
     response.delete_cookie("access_token", secure=True, samesite="none")
     return {"status": "logged_out"}
