@@ -168,7 +168,9 @@ async def compress_audio(input_path: str) -> str:
             return input_path
         if os.path.exists(mp3_path) and os.path.getsize(mp3_path) > 1024: return mp3_path
         return input_path
-    except: return input_path
+    except Exception as e:
+        logging.warning(f"Audio compression failed, using original file: {e}")
+        return input_path
 
 async def transcribe_with_retry(filepath):
     for attempt in range(3):
@@ -199,6 +201,7 @@ async def update_job_status(job_id: str, status: str, text: Optional[str] = None
         except Exception as e:
             await session.rollback() 
             logging.error(f"Database error in update_job_status for {job_id}: {e}")
+            raise
 
 # --- WORKER ---
 async def process_job(job_id: str, temp_file_path: str, user_instruction: str, user_id: str):
@@ -247,40 +250,55 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
 
             total_time_ms = (time.perf_counter() - t_start) * 1000
             
-            async with AsyncSessionLocal() as session:
-                new_log = Log(
-                    job_id=job_id, user_id=user_id, status="success",
-                    duration_sec=duration, file_size_mb=file_size_mb,
-                    transcription_time_ms=int(t_transcribe), llm_time_ms=int(t_llm),
-                    total_processing_ms=int(total_time_ms),
-                    model_transcribe="whisper-large-v3", model_llm="gpt-4o-mini",
-                    instruction_len=len(user_instruction), result_len=len(final_text)
-                )
-                session.add(new_log)
-                await session.commit()
+            try:
+                async with AsyncSessionLocal() as session:
+                    new_log = Log(
+                        job_id=job_id, user_id=user_id, status="success",
+                        duration_sec=duration, file_size_mb=file_size_mb,
+                        transcription_time_ms=int(t_transcribe), llm_time_ms=int(t_llm),
+                        total_processing_ms=int(total_time_ms),
+                        model_transcribe="whisper-large-v3", model_llm="gpt-4o-mini",
+                        instruction_len=len(user_instruction), result_len=len(final_text)
+                    )
+                    session.add(new_log)
+                    await session.commit()
+            except Exception as e:
+                logging.error(f"Failed to write success log for job {job_id}: {e}")
 
-            await track_scribe_success(user_id, duration, total_time_ms, file_size_mb)
+            try:
+                await track_scribe_success(user_id, duration, total_time_ms, file_size_mb)
+            except Exception as e:
+                logging.error(f"Failed to track analytics for job {job_id}: {e}")
 
         except Exception as e:
             error_msg = str(e)
             logging.error(f"Job {job_id} failed at {error_stage}: {error_msg}")
-            await update_job_status(job_id, "error", error_msg)
             
-            async with AsyncSessionLocal() as session:
-                err_log = Log(
-                    job_id=job_id, user_id=user_id, status="error",
-                    error_stage=error_stage, error_message=error_msg[:255]
-                )
-                session.add(err_log)
-                await session.commit()
+            try:
+                await update_job_status(job_id, "error", error_msg)
+            except Exception as db_err:
+                logging.error(f"Failed to persist error status for job {job_id}: {db_err}")
+            
+            try:
+                async with AsyncSessionLocal() as session:
+                    err_log = Log(
+                        job_id=job_id, user_id=user_id, status="error",
+                        error_stage=error_stage, error_message=error_msg[:255]
+                    )
+                    session.add(err_log)
+                    await session.commit()
+            except Exception as log_err:
+                logging.error(f"Failed to write error log for job {job_id}: {log_err}")
             
             await send_error_email(f"Job Failed: {error_stage}", f"User: {user_id}\nError: {error_msg}")
                 
         finally:
             for path in files_to_cleanup:
                 if path and os.path.exists(path):
-                    try: os.unlink(path)
-                    except: pass
+                    try:
+                        os.unlink(path)
+                    except OSError as e:
+                        logging.warning(f"Failed to clean up temp file {path}: {e}")
 
 # --- ENDPOINTS ---
 @app.get("/health")
@@ -371,8 +389,9 @@ async def check_status(
     if job.encrypted_result:
         try:
             text = cipher_suite.decrypt(job.encrypted_result).decode('utf-8')
-        except:
-            text = "Decryption Error"
+        except Exception as e:
+            logging.error(f"Decryption failed for job {job_id}: {e}")
+            raise HTTPException(status_code=500, detail="Failed to decrypt job result")
             
     if job.status == "done":
         await track_result_retrieved(current_user.id, job_id)
@@ -403,8 +422,9 @@ async def get_latest_job(
     if latest_job.encrypted_result:
         try:
             text = cipher_suite.decrypt(latest_job.encrypted_result).decode('utf-8')
-        except:
-            text = "Decryption Error"
+        except Exception as e:
+            logging.error(f"Decryption failed for job {latest_job.job_id}: {e}")
+            raise HTTPException(status_code=500, detail="Failed to decrypt job result")
 
     if latest_job.status == "done":
         await create_audit_log(
