@@ -17,7 +17,10 @@ from passlib.context import CryptContext
 from jose import JWTError, jwt
 from pydantic import BaseModel, EmailStr
 
-from database import get_db, User, Clinic, AuthCode, LoginAttempt, UserSession, Job, create_audit_log
+from database import get_db, User, Clinic, AuthCode, LoginAttempt, UserSession, Job, create_audit_log, AuditLog
+
+TOS_VERSION = os.getenv("TOS_VERSION", "1.0")
+PRIVACY_POLICY_VERSION = os.getenv("PRIVACY_POLICY_VERSION", "1.0")
 
 SECRET_KEY = os.getenv("JWT_SECRET", "super_secret_fallback_key")
 ALGORITHM = "HS256"
@@ -335,6 +338,16 @@ async def verify_2fa(
     ))
     await db.commit()
     await create_audit_log(db, request, str(user.id), "login_success")
+
+    tos_action = f"tos_accepted_v{TOS_VERSION}"
+    tos_check = await db.execute(select(AuditLog).where(AuditLog.user_id == str(user.id), AuditLog.action == tos_action))
+    if not tos_check.scalar_one_or_none():
+        await create_audit_log(db, request, str(user.id), tos_action)
+
+    pp_action = f"privacy_policy_accepted_v{PRIVACY_POLICY_VERSION}"
+    pp_check = await db.execute(select(AuditLog).where(AuditLog.user_id == str(user.id), AuditLog.action == pp_action))
+    if not pp_check.scalar_one_or_none():
+        await create_audit_log(db, request, str(user.id), pp_action)
 
     response.set_cookie(
         key="access_token",

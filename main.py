@@ -29,7 +29,7 @@ from openai import AsyncOpenAI
 from cryptography.fernet import Fernet
 
 # Подключаем наши модули
-from database import init_db, get_db, AsyncSessionLocal, Job, Log, Token, User, AuthCode, UserSession, create_audit_log
+from database import init_db, get_db, AsyncSessionLocal, Job, Log, Token, User, AuthCode, UserSession, create_audit_log, AuditLog
 from analytics import analytics_router, track_scribe_success, track_result_retrieved
 from auth import auth_router, get_current_user
 from audit import audit_router
@@ -120,6 +120,10 @@ async def periodic_cleanup():
                 session_cutoff = datetime.utcnow() - timedelta(minutes=DATA_RETENTION_MINUTES)
                 await session.execute(delete(UserSession).where(UserSession.created_at < session_cutoff))
                 
+                log_cutoff = datetime.utcnow() - timedelta(days=365)
+                await session.execute(delete(Log).where(Log.created_at < log_cutoff))
+                await session.execute(delete(AuditLog).where(AuditLog.created_at < log_cutoff))
+
                 await session.commit()
         except Exception as e:
             logging.error(f"Cleanup failed: {e}")
@@ -366,6 +370,9 @@ async def start_upload(
     if not current_user.subscription_expires_at or current_user.subscription_expires_at < datetime.utcnow():
         raise HTTPException(status_code=402, detail="У вас нет активной подписки MedScribe. Доступ заблокирован.")
 
+    if not file.content_type or not file.content_type.startswith(("audio/", "video/")):
+        raise HTTPException(status_code=415, detail="Unsupported Media Type")
+
     token_record = await db.execute(select(Token).where(Token.token == x_upload_token))
     token_obj = token_record.scalar_one_or_none()
     
@@ -394,6 +401,7 @@ async def start_upload(
     return {"status": "queued", "job_id": job_id}
 
 @app.get("/status/{job_id}")
+@limiter.limit("60/minute")
 async def check_status(
     job_id: str,
     request: Request,

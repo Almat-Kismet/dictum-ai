@@ -181,7 +181,14 @@ async def init_db():
             CREATE OR REPLACE FUNCTION prevent_append_only_mutation()
             RETURNS TRIGGER AS $$
             BEGIN
-                RAISE EXCEPTION 'Table % is append-only', TG_TABLE_NAME;
+                IF TG_OP = 'UPDATE' THEN
+                    RAISE EXCEPTION 'Table % is append-only', TG_TABLE_NAME;
+                ELSIF TG_OP = 'DELETE' THEN
+                    IF OLD.created_at >= (NOW() - INTERVAL '1 year') THEN
+                        RAISE EXCEPTION 'Table % records cannot be deleted before 1 year', TG_TABLE_NAME;
+                    END IF;
+                END IF;
+                RETURN OLD;
             END;
             $$ LANGUAGE plpgsql;
             """,
