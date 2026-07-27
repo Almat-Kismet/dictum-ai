@@ -133,41 +133,86 @@ window.apiRegister = async (email, password, fullName) => {
     }
 };
 
+// НОВОЕ: Маскировка IP для приватности в UI
+window.maskIPAddress = function(ip) {
+    if (!ip) return '***';
+    const parts = String(ip).split('.');
+    if (parts.length === 4) return `${parts[0]}.${parts[1]}.*.*`;
+    const v6 = String(ip).split(':');
+    if (v6.length > 2) return `${v6[0]}:${v6[1]}:*:*:*:*`;
+    return '***';
+};
+
 // НОВОЕ: Функция рендеринга окна выбора сессий при превышении лимита устройств
 window.showSessionLimitModal = function(activeSessions, verificationCode) {
-    // Удаляем старый модал, если он вдруг остался
     const oldModal = document.getElementById('dictum-session-modal');
     if (oldModal) oldModal.remove();
 
     const modalOverlay = document.createElement('div');
     modalOverlay.id = 'dictum-session-modal';
-    modalOverlay.style = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.6);display:flex;justify-content:center;align-items:center;z-index:99999;font-family:sans-serif;padding:20px;box-sizing:border-box;';
+    modalOverlay.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.6);display:flex;justify-content:center;align-items:center;z-index:99999;font-family:sans-serif;padding:20px;box-sizing:border-box;';
 
-    let sessionsHtml = '';
+    const modalBox = document.createElement('div');
+    modalBox.style.cssText = 'background:white;padding:24px;border-radius:16px;max-width:450px;width:100%;box-shadow:0 10px 25px rgba(0,0,0,0.15);box-sizing:border-box;';
+
+    const title = document.createElement('h3');
+    title.style.cssText = 'margin-top:0;margin-bottom:8px;color:#1f2d3d;font-size:18px;';
+    title.textContent = 'Превышен лимит устройств';
+
+    const description = document.createElement('p');
+    description.style.cssText = 'font-size:14px;color:#5a6e85;margin-bottom:16px;line-height:1.4;';
+    description.textContent = 'Вы уже вошли в аккаунт с других устройств. Чтобы войти здесь, выберите сессию, которую необходимо завершить:';
+
+    const sessionsList = document.createElement('div');
+    sessionsList.style.cssText = 'max-height:280px;overflow-y:auto;margin-bottom:16px;padding-right:4px;';
+
     activeSessions.forEach(session => {
-        // Форматируем дату
         const date = new Date(session.created_at).toLocaleString('ru-RU', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
-        sessionsHtml += `
-            <div style="background:#f4f6f9;padding:12px;border-radius:8px;margin-bottom:12px;display:flex;flex-direction:column;gap:4px;border:1px solid #e1e4e8;">
-                <span style="font-size:14px;font-weight:bold;color:#1f2d3d;word-break:break-word;">${session.user_agent}</span>
-                <span style="font-size:12px;color:#5a6e85;">IP: ${session.ip_address} — Активен с ${date}</span>
-                <button onclick="window.apiKickAndRetry('${session.id}', '${verificationCode}')" style="margin-top:6px;background:#ef4444;color:white;border:none;padding:8px 12px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;transition:0.2s;" onmouseover="this.style.background='#dc2626'" onmouseout="this.style.background='#ef4444'">
-                    Завершить эту сессию
-                </button>
-            </div>
-        `;
+
+        const card = document.createElement('div');
+        card.style.cssText = 'background:#f4f6f9;padding:12px;border-radius:8px;margin-bottom:12px;display:flex;flex-direction:column;gap:4px;border:1px solid #e1e4e8;';
+
+        const uaSpan = document.createElement('span');
+        uaSpan.style.cssText = 'font-size:14px;font-weight:bold;color:#1f2d3d;word-break:break-word;';
+        uaSpan.textContent = session.user_agent || 'Unknown device';
+
+        const metaSpan = document.createElement('span');
+        metaSpan.style.cssText = 'font-size:12px;color:#5a6e85;';
+        metaSpan.textContent = `IP: ${window.maskIPAddress(session.ip_address)} — Активен с ${date}`;
+
+        const kickBtn = document.createElement('button');
+        kickBtn.dataset.action = 'kick-session';
+        kickBtn.dataset.sessionId = session.id;
+        kickBtn.style.cssText = 'margin-top:6px;background:#ef4444;color:white;border:none;padding:8px 12px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;';
+        kickBtn.textContent = 'Завершить эту сессию';
+
+        card.appendChild(uaSpan);
+        card.appendChild(metaSpan);
+        card.appendChild(kickBtn);
+        sessionsList.appendChild(card);
     });
 
-    modalOverlay.innerHTML = `
-        <div style="background:white;padding:24px;border-radius:16px;max-width:450px;width:100%;box-shadow:0 10px 25px rgba(0,0,0,0.15);box-sizing:border-box;">
-            <h3 style="margin-top:0;margin-bottom:8px;color:#1f2d3d;font-size:18px;">Превышен лимит устройств</h3>
-            <p style="font-size:14px;color:#5a6e85;margin-bottom:16px;line-height:1.4;">Вы уже вошли в аккаунт с других устройств. Чтобы войти здесь, выберите сессию, которую необходимо завершить:</p>
-            <div style="max-height:280px;overflow-y:auto;margin-bottom:16px;padding-right:4px;">
-                ${sessionsHtml}
-            </div>
-            <button onclick="document.getElementById('dictum-session-modal').remove()" style="width:100%;background:#e1e4e8;color:#4a5568;border:none;padding:10px;border-radius:8px;cursor:pointer;font-size:14px;font-weight:600;">Отмена</button>
-        </div>
-    `;
+    const cancelBtn = document.createElement('button');
+    cancelBtn.dataset.action = 'cancel-modal';
+    cancelBtn.style.cssText = 'width:100%;background:#e1e4e8;color:#4a5568;border:none;padding:10px;border-radius:8px;cursor:pointer;font-size:14px;font-weight:600;';
+    cancelBtn.textContent = 'Отмена';
+
+    modalBox.appendChild(title);
+    modalBox.appendChild(description);
+    modalBox.appendChild(sessionsList);
+    modalBox.appendChild(cancelBtn);
+    modalOverlay.appendChild(modalBox);
+
+    modalOverlay.addEventListener('click', (e) => {
+        const kickBtn = e.target.closest('[data-action="kick-session"]');
+        if (kickBtn) {
+            window.apiKickAndRetry(kickBtn.dataset.sessionId, verificationCode);
+            return;
+        }
+        if (e.target.closest('[data-action="cancel-modal"]')) {
+            modalOverlay.remove();
+        }
+    });
 
     document.body.appendChild(modalOverlay);
 };

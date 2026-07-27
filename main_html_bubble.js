@@ -14,6 +14,8 @@ if (typeof window.dictumVarsInited === 'undefined') {
 }
 
 // НОВОЕ: Инициализация IndexedDB для спасения аудиофайлов врача при лагах интернета
+const AUDIO_CACHE_TTL_MS = 10 * 60 * 1000; // 10 минут
+
 window.initAudioDB = function() {
     return new Promise((resolve, reject) => {
         const request = indexedDB.open("DictumBackupDB", 1);
@@ -33,11 +35,29 @@ window.saveAudioToLocalStorageCache = async function(audioBlob, instruction) {
         const db = await window.initAudioDB();
         const tx = db.transaction("cached_audio", "readwrite");
         const store = tx.objectStore("cached_audio");
-        await store.put({
-            id: "pending_upload",
-            blob: audioBlob,
-            instruction: instruction,
-            timestamp: Date.now()
+
+        const existing = await new Promise((resolve, reject) => {
+            const req = store.get("pending_upload");
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+        });
+        if (existing?.timestamp && Date.now() - existing.timestamp > AUDIO_CACHE_TTL_MS) {
+            await new Promise((resolve, reject) => {
+                const req = store.delete("pending_upload");
+                req.onsuccess = () => resolve();
+                req.onerror = () => reject(req.error);
+            });
+        }
+
+        await new Promise((resolve, reject) => {
+            const req = store.put({
+                id: "pending_upload",
+                blob: audioBlob,
+                instruction: instruction,
+                timestamp: Date.now()
+            });
+            req.onsuccess = () => resolve();
+            req.onerror = () => reject(req.error);
         });
         console.log("[IndexedDB] Audio binary saved to offline browser cache.");
     } catch (e) {
@@ -84,15 +104,23 @@ window.checkAndUploadCachedAudioOnLoad = async function() {
         const store = tx.objectStore("cached_audio");
         const request = store.get("pending_upload"); // Оставляем объект запроса
 
-        request.onsuccess = (e) => {
+        request.onsuccess = async (e) => {
             const cached = e.target.result;
-            if (cached) {
-                alert("Обнаружена неотправленная запись! Возможно, страница была обновлена во время отправки. Система сейчас автоматически возобновит загрузку аудиофайла.");
-                window.executeUploadWorkflow(cached.blob, cached.instruction);
-            } else {
-                // Если кэша нет — теперь гарантированно идем дальше в базу за текстом
+            if (!cached) {
                 window.fetchLatestResult();
+                return;
             }
+
+            const age = Date.now() - (cached.timestamp || 0);
+            if (!cached.timestamp || age > AUDIO_CACHE_TTL_MS) {
+                await window.clearAudioFromLocalCache();
+                console.log("[IndexedDB] Expired audio cache removed (TTL 10 min).");
+                window.fetchLatestResult();
+                return;
+            }
+
+            alert("Обнаружена неотправленная запись! Возможно, страница была обновлена во время отправки. Система сейчас автоматически возобновит загрузку аудиофайла.");
+            window.executeUploadWorkflow(cached.blob, cached.instruction);
         };
 
         request.onerror = () => {
