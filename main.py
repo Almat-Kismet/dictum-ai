@@ -83,6 +83,8 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
+        "https://dictum.kz",
+        "https://www.dictum.kz",
         "https://dictum-ai.bubbleapps.io",
         "https://dictum-ai.bubbleapps.io/version-test"
     ],
