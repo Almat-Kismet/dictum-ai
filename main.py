@@ -252,7 +252,7 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
             
             response = await openai_client.chat.completions.create(
                 model="deepseek-ai/DeepSeek-V4-Pro",
-                extra_body={"reasoning_effort": "medium"},
+                extra_body={"reasoning_effort": "none"},
                 messages=[
                     {
                         "role": "system", 
