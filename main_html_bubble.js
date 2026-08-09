@@ -133,11 +133,9 @@ window.checkAndUploadCachedAudioOnLoad = async function() {
 
 // ТОЧЕЧНЫЙ ФИКС: Добавлен setTimeout для Баббла и проверка статуса queued
 window.fetchLatestResult = async function() {
-    const token = localStorage.getItem('access_token');
-    if (!token) return;
     try {
         const response = await fetch('https://api.dictum.kz/jobs/latest', {
-            headers: { 'Authorization': `Bearer ${token}` }
+            credentials: 'include'
         });
         if (response.ok) {
             const data = await response.json();
@@ -272,19 +270,11 @@ window.executeUploadWorkflow = async function(audioBlob, userPrompt) {
 
     const attemptUpload = async () => {
         try {
-            const token = localStorage.getItem('access_token');
-            if (!token) {
-                clearInterval(window.d_retryIntervalId);
-                alert("Нет токена доступа. Авторизуйтесь заново.");
-                window.sendProgressToBubble(0);
-                return;
-            }
-
             window.sendProgressToBubble(3);
             
             // Пробуем взять токен загрузки
             const tokenResponse = await fetch('https://api.dictum.kz/auth/token', { 
-                headers: { 'Authorization': `Bearer ${token}` }
+                credentials: 'include'
             });
 
             if (!tokenResponse.ok) {
@@ -309,9 +299,9 @@ window.executeUploadWorkflow = async function(audioBlob, userPrompt) {
             const response = await fetch('https://api.dictum.kz/upload', {
                 method: 'POST',
                 headers: {
-                    'x-upload-token': tokenData.token,
-                    'Authorization': `Bearer ${token}` 
+                    'x-upload-token': tokenData.token
                 },
+                credentials: 'include',
                 body: formData
             });
 
@@ -397,10 +387,9 @@ window.pollForResults = async function(jobId) {
     const interval = setInterval(async () => {
         attempts++;
         try {
-            const token = localStorage.getItem('access_token');
-            if (!token) { clearInterval(interval); return; }
-
-            const response = await fetch(statusUrl, { headers: { 'Authorization': `Bearer ${token}` } });
+            const response = await fetch(statusUrl, {
+                credentials: 'include'
+            });
             if (!response.ok) {
                 if (response.status === 401 || response.status === 403 || response.status === 410) {
                     clearInterval(interval);

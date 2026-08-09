@@ -354,7 +354,8 @@ async def verify_2fa(
         value=access_token,
         httponly=True,
         secure=True,
-        samesite="none",
+        samesite="lax",
+        domain=".dictum.kz",
         max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
     return {
@@ -412,8 +413,16 @@ async def logout(
         except JWTError:
             pass
 
-    response.delete_cookie("access_token", secure=True, samesite="none")
+    response.delete_cookie("access_token", secure=True, samesite="lax", domain=".dictum.kz")
     return {"status": "logged_out"}
+
+@auth_router.get("/me")
+async def get_me(current_user: User = Depends(get_current_user)):
+    return {
+        "status": "authenticated",
+        "user_id": str(current_user.id),
+        "is_temporary_password": current_user.is_temporary_password,
+    }
 
 @auth_router.delete("/me")
 async def delete_account(
@@ -438,5 +447,5 @@ async def delete_account(
     )
     await db.commit()
     await create_audit_log(db, request, str(current_user.id), "account_deleted")
-    response.delete_cookie("access_token", secure=True, samesite="none")
+    response.delete_cookie("access_token", secure=True, samesite="lax", domain=".dictum.kz")
     return {"status": "account_deleted"}

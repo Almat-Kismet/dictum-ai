@@ -7,20 +7,7 @@ window.validatePasswordPolicy = function(password) {
     return regex.test(password);
 };
 
-window.isTokenValid = function(token) {
-    if (!token) return false;
-    try {
-        const base64Url = token.split('.')[1];
-        const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-        const jsonPayload = decodeURIComponent(atob(base64).split('').map(function(c) {
-            return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
-        }).join(''));
-        const payload = JSON.parse(jsonPayload);
-        return (Date.now() / 1000) < payload.exp;
-    } catch (e) {
-        return false;
-    }
-};
+
 
 window.callBubble = (fnName, value, maxAttempts = 100) => {
     let attempts = 0;
@@ -37,33 +24,36 @@ window.callBubble = (fnName, value, maxAttempts = 100) => {
     }, 50);
 };
 
-window.syncAuthStatus = () => {
-    // ИСПРАВЛЕНО: Если висит флаг обязательной смены пароля, жестко держим этот статус
-    if (localStorage.getItem('requires_password_change') === 'true') {
-        log("Syncing status... Target: change_password_required");
-        window.callBubble('bubble_fn_auth_status', "change_password_required");
+window.syncAuthStatus = async () => {
+    // Если есть pre_auth_token — пользователь на экране ввода 2FA кода
+    const preAuthToken = localStorage.getItem('pre_auth_token');
+    if (preAuthToken) {
+        log("Syncing status... Target: 2fa");
+        window.callBubble('bubble_fn_auth_status', "2fa");
         return;
     }
 
-    const accessToken = localStorage.getItem('access_token');
-    const preAuthToken = localStorage.getItem('pre_auth_token');
-    let isLoggedIn = localStorage.getItem('is_logged_in') === 'true';
-    let authStatus = isLoggedIn ? "true" : "false";
-
-    if (isLoggedIn && !window.isTokenValid(accessToken)) {
-        log("Token expired! Forcing local logout.");
-        localStorage.clear();
-        localStorage.setItem('is_logged_in', 'false');
-        isLoggedIn = false;
-        authStatus = "false";
-    } else if (!isLoggedIn && preAuthToken && window.isTokenValid(preAuthToken)) {
-        authStatus = "2fa";
-    } else if (preAuthToken && !window.isTokenValid(preAuthToken)) {
-        localStorage.removeItem('pre_auth_token');
+    try {
+        const response = await fetch('https://api.dictum.kz/auth/me', { credentials: 'include' });
+        if (response.ok) {
+            const data = await response.json();
+            if (data.is_temporary_password === true) {
+                log("Syncing status... Target: change_password_required");
+                window.callBubble('bubble_fn_auth_status', "change_password_required");
+            } else {
+                log("Syncing status... Target: true");
+                window.callBubble('bubble_fn_auth_status', "true");
+            }
+        } else {
+            log("Syncing status... Target: false (server returned " + response.status + ")");
+            localStorage.removeItem('requires_password_change');
+            localStorage.removeItem('is_logged_in');
+            window.callBubble('bubble_fn_auth_status', "false");
+        }
+    } catch (e) {
+        log("Syncing status... fetch /me failed: " + e.message);
+        window.callBubble('bubble_fn_auth_status', "false");
     }
-
-    log(`Syncing status... Target: ${authStatus}`);
-    window.callBubble('bubble_fn_auth_status', authStatus);
 };
 
 window.apiLogin = async (email, password) => {
@@ -88,10 +78,7 @@ window.apiLogin = async (email, password) => {
         const data = await response.json();
 
         if (data.status === "2fa_required" && data.pre_auth_token) {
-            localStorage.removeItem('access_token');
-            localStorage.removeItem('user_id');
             localStorage.setItem('pre_auth_token', data.pre_auth_token);
-            localStorage.setItem('is_logged_in', 'false');
             window.callBubble('bubble_fn_auth_status', "2fa");
             log("2FA required. Waiting for code verification.");
             return "2fa";
@@ -245,6 +232,7 @@ window.apiVerify2FA = async (code, kickSessionId = null) => {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${preAuthToken}`
             },
+            credentials: 'include',
             body: JSON.stringify(bodyData)
         });
 
@@ -273,27 +261,9 @@ window.apiVerify2FA = async (code, kickSessionId = null) => {
         }
 
         localStorage.removeItem('pre_auth_token');
-        localStorage.setItem('is_logged_in', 'true');
-        if (data.access_token) {
-            localStorage.setItem('access_token', data.access_token);
-            try {
-                const payload = JSON.parse(atob(data.access_token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-                if (payload.sub) localStorage.setItem('user_id', payload.sub);
-            } catch (e) {
-                log("Warning: Failed to parse access token payload.");
-            }
-        }
 
-        // ИСПРАВЛЕНО: Выставляем жесткий флаг для syncAuthStatus, чтобы статус не сбрасывался в "true"
-        if (data.is_temporary_password === true) {
-            localStorage.setItem('requires_password_change', 'true');
-            window.callBubble('bubble_fn_auth_status', "change_password_required");
-        } else {
-            localStorage.removeItem('requires_password_change');
-            window.callBubble('bubble_fn_auth_status', "true");
-        }
-
-        window.syncAuthStatus();
+        // Статус определяется через syncAuthStatus -> GET /auth/me
+        await window.syncAuthStatus();
         window.apiCheckSubscription();
         return "success";
     } catch (err) {
@@ -310,13 +280,10 @@ window.apiChangePassword = async (oldPassword, newPassword) => {
     }
 
     try {
-        const token = localStorage.getItem('access_token');
         const response = await fetch('https://api.dictum.kz/auth/change-password', {
             method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${token}`
-            },
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
             body: JSON.stringify({ old_password: oldPassword, new_password: newPassword })
         });
 
@@ -338,12 +305,9 @@ window.apiChangePassword = async (oldPassword, newPassword) => {
 };
 
 window.apiCheckSubscription = async () => {
-    const token = localStorage.getItem('access_token');
-    if (!token) return;
-
     try {
         const response = await fetch('https://api.dictum.kz/auth/subscription_status', {
-            headers: { 'Authorization': `Bearer ${token}` }
+            credentials: 'include'
         });
         if (response.ok) {
             const data = await response.json();
@@ -364,19 +328,15 @@ window.apiCheckSubscription = async () => {
 window.apiLogout = async () => {
     log("Logging out...");
     try {
-        const token = localStorage.getItem('access_token');
         await fetch('https://api.dictum.kz/auth/logout', { 
             method: 'POST',
-            headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+            credentials: 'include'
         });
     } catch(e) {}
     
     localStorage.clear();
-    localStorage.setItem('is_logged_in', 'false');
-    localStorage.removeItem('requires_password_change');
     
     if (typeof bubble_fn_auth_status === 'function') bubble_fn_auth_status("false");
-    window.syncAuthStatus();
     return "success";
 };
 
@@ -386,21 +346,15 @@ window.apiDeleteAccount = async () => {
 
     log("Deleting account...");
     try {
-        const token = localStorage.getItem('access_token');
-        if (!token) throw new Error("Нет доступа");
-
         const response = await fetch('https://api.dictum.kz/auth/me', { 
             method: 'DELETE',
-            headers: { 'Authorization': `Bearer ${token}` }
+            credentials: 'include'
         });
 
         if (!response.ok) throw new Error("Ошибка при удалении аккаунта");
 
         localStorage.clear();
-        localStorage.setItem('is_logged_in', 'false');
-        localStorage.removeItem('requires_password_change');
         if (typeof bubble_fn_auth_status === 'function') bubble_fn_auth_status("false");
-        window.syncAuthStatus();
         
         alert("Ваш аккаунт был успешно удален.");
         return "success";
