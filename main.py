@@ -251,8 +251,8 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
             t0 = time.perf_counter()
             
             response = await openai_client.chat.completions.create(
-                model="Qwen/Qwen3-235B-A22B-Instruct-2507",
-                extra_body={"reasoning_effort": "high"},
+                model="deepseek-ai/DeepSeek-V4-Pro",
+                extra_body={"reasoning_effort": "medium"},
                 messages=[
                     {
                         "role": "system", 
@@ -302,7 +302,7 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
                     duration_sec=duration, file_size_mb=file_size_mb,
                     transcription_time_ms=int(t_transcribe), llm_time_ms=int(t_llm),
                     total_processing_ms=int(total_time_ms),
-                    model_transcribe=f"whisper-large-v3 ({used_provider})", model_llm="Qwen/Qwen3-235B-A22B-Instruct-2507",
+                    model_transcribe=f"whisper-large-v3 ({used_provider})", model_llm="deepseek-ai/DeepSeek-V4-Pro",
                     instruction_len=len(user_instruction), result_len=len(final_text)
                 )
                 session.add(new_log)
