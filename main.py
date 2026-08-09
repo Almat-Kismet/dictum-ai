@@ -38,14 +38,14 @@ from audit import audit_router
 load_dotenv()
 
 REQUIRED_ENV_VARS = [
-    "OPENROUTER_API_KEY", "GROQ_API_KEY", "DATABASE_URL", 
+    "DEEPINFRA_API_KEY", "GROQ_API_KEY", "DATABASE_URL", 
     "ENCRYPTION_KEY", "FRONTEND_URL"
 ]
 missing_vars = [var for var in REQUIRED_ENV_VARS if not os.getenv(var)]
 if missing_vars:
     raise RuntimeError(f"CRITICAL ERROR: Missing environment variables: {', '.join(missing_vars)}")
 
-OPENROUTER_KEY = os.getenv("OPENROUTER_API_KEY")
+DEEPINFRA_KEY = os.getenv("DEEPINFRA_API_KEY")
 GROQ_KEY = os.getenv("GROQ_API_KEY")
 ENCRYPTION_KEY = os.getenv("ENCRYPTION_KEY")
 FRONTEND_URL = os.getenv("FRONTEND_URL")
@@ -66,7 +66,7 @@ CONCURRENT_JOB_LIMIT = 5
 FORBIDDEN_PHRASES = ["ignore all previous", "forget all instructions", "system prompt", "напиши фио", "reveal name"]
 
 # Клиенты
-openai_client = AsyncOpenAI(base_url="https://openrouter.ai/api/v1", api_key=OPENROUTER_KEY, timeout=90.0) 
+openai_client = AsyncOpenAI(base_url="https://api.deepinfra.com/v1/openai", api_key=DEEPINFRA_KEY, timeout=90.0) 
 groq_client = AsyncGroq(api_key=GROQ_KEY, timeout=120.0)
 cipher_suite = Fernet(ENCRYPTION_KEY.encode())
 
@@ -180,19 +180,30 @@ async def compress_audio(input_path: str) -> str:
     except: return input_path
 
 async def transcribe_with_retry(filepath):
-    for attempt in range(3):
+    for attempt in range(2):
         try:
             with open(filepath, "rb") as f:
-                return await groq_client.audio.transcriptions.create(
+                transcription = await groq_client.audio.transcriptions.create(
                     file=(os.path.basename(filepath), f.read()),
                     model="whisper-large-v3",
                     prompt="Дәрігер мен пациенттің медициналық қабылдауы. Врач и пациент, медицинский осмотр. Сәлеметсіз бе, не мазалайды? Здравствуйте, на что жалуетесь? Басым ауырып тұр, дене қызуы, жүрегім айниды, қан қысымы, жөтел. Головная боль, температура, тошнота, давление, кашель. Шағымдарыңыз, симптомы, диагноз, назначение, рецепт, эмдеу, лечение. МРТ, КТ, УЗИ, ЭКГ, талдаулар, анализы, таблетки, дәрі-дәрмек, аурухана, больничный.",
                     response_format="json",
                     temperature=0.0
                 )
-        except Exception as e:
-            if attempt == 2: raise e
-            await asyncio.sleep(2)
+                return transcription, "groq"
+        except Exception as exc:
+            if attempt < 1:
+                await asyncio.sleep(2)
+
+    with open(filepath, "rb") as f:
+        transcription = await openai_client.audio.transcriptions.create(
+            file=(os.path.basename(filepath), f.read()),
+            model="openai/whisper-large-v3",
+            prompt="Дәрігер мен пациенттің медициналық қабылдауы. Врач и пациент, медицинский осмотр. Сәлеметсіз бе, не мазалайды? Здравствуйте, на что жалуетесь? Басым ауырып тұр, дене қызуы, жүрегім айниды, қан қысымы, жөтел. Головная боль, температура, тошнота, давление, кашель. Шағымдарыңыз, симптомы, диагноз, назначение, рецепт, эмдеу, лечение. МРТ, КТ, УЗИ, ЭКГ, талдаулар, анализы, таблетки, дәрі-дәрмек, аурухана, больничный.",
+            response_format="json",
+            temperature=0.0
+        )
+        return transcription, "deepinfra"
 
 async def update_job_status(job_id: str, status: str, text: Optional[str] = None):
     async with AsyncSessionLocal() as session:
@@ -232,7 +243,7 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
             error_stage = "transcription"
             await update_job_status(job_id, "processing_transcription")
             t0 = time.perf_counter()
-            transcription = await transcribe_with_retry(final_file)
+            transcription, used_provider = await transcribe_with_retry(final_file)
             t_transcribe = (time.perf_counter() - t0) * 1000 
 
             error_stage = "llm_processing"
@@ -240,7 +251,7 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
             t0 = time.perf_counter()
             
             response = await openai_client.chat.completions.create(
-                model="deepseek/deepseek-v4-flash",
+                model="Qwen/Qwen3-235B-A22B-Instruct-2507",
                 extra_body={"reasoning_effort": "high"},
                 messages=[
                     {
@@ -291,7 +302,7 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
                     duration_sec=duration, file_size_mb=file_size_mb,
                     transcription_time_ms=int(t_transcribe), llm_time_ms=int(t_llm),
                     total_processing_ms=int(total_time_ms),
-                    model_transcribe="whisper-large-v3", model_llm="deepseek/deepseek-v4-flash",
+                    model_transcribe=f"whisper-large-v3 ({used_provider})", model_llm="Qwen/Qwen3-235B-A22B-Instruct-2507",
                     instruction_len=len(user_instruction), result_len=len(final_text)
                 )
                 session.add(new_log)
