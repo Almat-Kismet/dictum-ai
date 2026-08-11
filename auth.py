@@ -440,6 +440,7 @@ async def delete_account(
     await db.execute(
         update(User).where(User.id == current_user.id).values(
             full_name="Удаленный пользователь",
+            phone_number=None,
             specialization=None,
             is_active=False,
             email=f"deleted_{uuid.uuid4()}@deleted.dictum.kz",

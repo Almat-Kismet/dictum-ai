@@ -36,10 +36,13 @@ class User(Base):
     
     email: Mapped[str] = mapped_column(String, unique=True, index=True, nullable=False)
     hashed_password: Mapped[str] = mapped_column(String, nullable=False)
+    phone_number: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     
     full_name: Mapped[str] = mapped_column(String, nullable=False)
     specialization: Mapped[str] = mapped_column(String, nullable=True)
     role: Mapped[str] = mapped_column(String, default="doctor") # 'doctor', 'admin', 'superadmin'
+    total_consultations: Mapped[int] = mapped_column(Integer, default=0)
+    total_audio_sec: Mapped[float] = mapped_column(Float, default=0.0)
     
     # НОВОЕ ДЛЯ БИЛЛИНГА И БЕЗОПАСНОСТИ (Выставляется через DBeaver)
     subscription_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)

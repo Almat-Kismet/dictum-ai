@@ -85,6 +85,9 @@ CREATE TABLE users (
 	created_at timestamp DEFAULT now() NOT NULL,
 	is_temporary_password bool DEFAULT false NOT NULL,
 	subscription_expires_at timestamp NULL,
+	phone_number varchar NULL,
+	total_consultations int4 DEFAULT 0 NOT NULL,
+	total_audio_sec float8 DEFAULT 0.0 NOT NULL,
 	CONSTRAINT users_pkey PRIMARY KEY (id),
 	CONSTRAINT users_clinic_id_fkey FOREIGN KEY (clinic_id) REFERENCES clinics(id) ON DELETE CASCADE
 );

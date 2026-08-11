@@ -22,7 +22,7 @@ from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete, update
+from sqlalchemy import select, delete, update, func
 
 from groq import AsyncGroq
 from openai import AsyncOpenAI
@@ -308,6 +308,20 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
                 )
                 session.add(new_log)
                 await session.commit()
+
+            try:
+                async with AsyncSessionLocal() as session:
+                    await session.execute(
+                        update(User)
+                        .where(User.id == user_id)
+                        .values(
+                            total_consultations=func.coalesce(User.total_consultations, 0) + 1,
+                            total_audio_sec=func.coalesce(User.total_audio_sec, 0.0) + duration,
+                        )
+                    )
+                    await session.commit()
+            except Exception as stats_err:
+                logging.error(f"Failed to update consultation stats for {user_id}: {stats_err}")
 
             await track_scribe_success(user_id, duration, total_time_ms, file_size_mb)
 
