@@ -293,7 +293,9 @@ window.executeUploadWorkflow = async function(audioBlob, userPrompt, hasConsent)
             const formData = new FormData();
             formData.append('file', audioBlob, 'record.wav');
             formData.append('user_instruction', userPrompt); 
-            formData.append('patient_consent', hasConsent);
+            
+            // Явно приводим к строке, чтобы FastAPI (Python) 100% правильно понял значение
+            formData.append('patient_consent', hasConsent ? 'true' : 'false');
 
             window.sendProgressToBubble(5);
 
@@ -369,7 +371,11 @@ window.stopRecording = async () => {
         let userPrompt = "";
         const inputElem = document.getElementById('user_prompt_input');
         if (inputElem && inputElem.value) userPrompt = inputElem.value;
-        const hasConsent = document.getElementById('patient_consent_checkbox')?.checked || false;
+
+        // Bubble вешает ID на внешний div. Ищем сам input внутри него.
+        const consentWrapper = document.getElementById('patient_consent_checkbox');
+        const consentInput = consentWrapper ? consentWrapper.querySelector('input[type="checkbox"]') : null;
+        const hasConsent = consentInput ? consentInput.checked : false;
 
         // МГНОВЕННО СТРАХУЕМСЯ: ложим запись в IndexedDB перед началом сетевых запросов
         await window.saveAudioToLocalStorageCache(audioBlob, userPrompt, hasConsent);
