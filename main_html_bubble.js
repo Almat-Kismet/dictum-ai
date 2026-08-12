@@ -30,7 +30,7 @@ window.initAudioDB = function() {
     });
 };
 
-window.saveAudioToLocalStorageCache = async function(audioBlob, instruction) {
+window.saveAudioToLocalStorageCache = async function(audioBlob, instruction, hasConsent) {
     try {
         const db = await window.initAudioDB();
         const tx = db.transaction("cached_audio", "readwrite");
@@ -54,6 +54,7 @@ window.saveAudioToLocalStorageCache = async function(audioBlob, instruction) {
                 id: "pending_upload",
                 blob: audioBlob,
                 instruction: instruction,
+                hasConsent: hasConsent,
                 timestamp: Date.now()
             });
             req.onsuccess = () => resolve();
@@ -120,7 +121,7 @@ window.checkAndUploadCachedAudioOnLoad = async function() {
             }
 
             alert("Обнаружена неотправленная запись! Возможно, страница была обновлена во время отправки. Система сейчас автоматически возобновит загрузку аудиофайла.");
-            window.executeUploadWorkflow(cached.blob, cached.instruction);
+            window.executeUploadWorkflow(cached.blob, cached.instruction, cached.hasConsent || false);
         };
 
         request.onerror = () => {
@@ -263,7 +264,7 @@ window.cancelRecording = () => {
 };
 
 // НОВОЕ: Обособленный воркфлоу отправки аудио с бесконечным циклом повторения (Retry) при сбое сети
-window.executeUploadWorkflow = async function(audioBlob, userPrompt) {
+window.executeUploadWorkflow = async function(audioBlob, userPrompt, hasConsent) {
     if (window.d_retryIntervalId) clearInterval(window.d_retryIntervalId);
 
     let isAlertShown = false;
@@ -292,6 +293,7 @@ window.executeUploadWorkflow = async function(audioBlob, userPrompt) {
             const formData = new FormData();
             formData.append('file', audioBlob, 'record.wav');
             formData.append('user_instruction', userPrompt); 
+            formData.append('patient_consent', hasConsent);
 
             window.sendProgressToBubble(5);
 
@@ -367,14 +369,15 @@ window.stopRecording = async () => {
         let userPrompt = "";
         const inputElem = document.getElementById('user_prompt_input');
         if (inputElem && inputElem.value) userPrompt = inputElem.value;
+        const hasConsent = document.getElementById('patient_consent_checkbox')?.checked || false;
 
         // МГНОВЕННО СТРАХУЕМСЯ: ложим запись в IndexedDB перед началом сетевых запросов
-        await window.saveAudioToLocalStorageCache(audioBlob, userPrompt);
+        await window.saveAudioToLocalStorageCache(audioBlob, userPrompt, hasConsent);
         
         window.stopAndResetTimer();
         
         // Запускаем отказоустойчивый процесс отправки
-        window.executeUploadWorkflow(audioBlob, userPrompt);
+        window.executeUploadWorkflow(audioBlob, userPrompt, hasConsent);
     };
     window.d_mediaRecorder.stop();
 };

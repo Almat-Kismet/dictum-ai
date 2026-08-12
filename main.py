@@ -390,6 +390,7 @@ async def start_upload(
     request: Request,
     file: UploadFile = File(...), 
     user_instruction: str = Form(""), 
+    patient_consent: bool = Form(...),
     x_upload_token: str = Header(...),
     current_user: User = Depends(get_current_user), 
     db: AsyncSession = Depends(get_db)
@@ -409,6 +410,9 @@ async def start_upload(
     await db.delete(token_obj)
     await db.commit()
 
+    if not patient_consent:
+        raise HTTPException(status_code=400, detail="Для обработки аудио необходимо согласие пациента.")
+
     validate_instruction(user_instruction)
 
     with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as temp_wav:
@@ -423,6 +427,7 @@ async def start_upload(
     db.add(Job(job_id=job_id, user_id=current_user.id, status="processing_upload"))
     await db.commit()
     await create_audit_log(db, request, str(current_user.id), "audio_upload_started", job_id=job_id)
+    await create_audit_log(db, request, str(current_user.id), "patient_consent_confirmed", job_id=job_id)
     
     asyncio.create_task(process_job(job_id, temp_path, user_instruction, current_user.id))
     return {"status": "queued", "job_id": job_id}
