@@ -464,6 +464,41 @@ async def check_status(
 
     return {"status": job.status, "result_text": text}
 
+@app.get("/jobs/history")
+async def get_jobs_history(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    cutoff_time = datetime.utcnow() - timedelta(minutes=DATA_RETENTION_MINUTES)
+
+    query = select(Job).where(
+        Job.user_id == current_user.id,
+        Job.created_at >= cutoff_time
+    ).order_by(Job.created_at.desc())
+
+    result = await db.execute(query)
+    jobs = result.scalars().all()
+
+    history = []
+    for job in jobs:
+        text = None
+        if job.encrypted_result:
+            try:
+                text = cipher_suite.decrypt(job.encrypted_result).decode('utf-8')
+            except Exception:
+                text = "Decryption Error"
+
+        history.append({
+            "job_id": job.job_id,
+            "status": job.status,
+            "created_at": job.created_at.isoformat(),
+            "result_text": text
+        })
+
+    return history
+
+
 @app.get("/jobs/latest")
 async def get_latest_job(
     request: Request,

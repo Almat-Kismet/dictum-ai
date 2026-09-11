@@ -11,6 +11,7 @@ if (typeof window.dictumVarsInited === 'undefined') {
     window.d_wakeLock = null; 
     window.d_warning55Shown = false; 
     window.d_retryIntervalId = null; // ID интревала для бесконечного ретрая отправки
+    window.d_jobsHistory = []; // Массив всех записей за сессию (12ч)
 }
 
 // НОВОЕ: Инициализация IndexedDB для спасения аудиофайлов врача при лагах интернета
@@ -108,7 +109,7 @@ window.checkAndUploadCachedAudioOnLoad = async function() {
         request.onsuccess = async (e) => {
             const cached = e.target.result;
             if (!cached) {
-                window.fetchLatestResult();
+                window.fetchHistory();
                 return;
             }
 
@@ -116,7 +117,7 @@ window.checkAndUploadCachedAudioOnLoad = async function() {
             if (!cached.timestamp || age > AUDIO_CACHE_TTL_MS) {
                 await window.clearAudioFromLocalCache();
                 console.log("[IndexedDB] Expired audio cache removed (TTL 10 min).");
-                window.fetchLatestResult();
+                window.fetchHistory();
                 return;
             }
 
@@ -125,10 +126,10 @@ window.checkAndUploadCachedAudioOnLoad = async function() {
         };
 
         request.onerror = () => {
-            window.fetchLatestResult();
+            window.fetchHistory();
         };
     } catch (e) {
-        window.fetchLatestResult();
+        window.fetchHistory();
     }
 };
 
@@ -152,6 +153,52 @@ window.fetchLatestResult = async function() {
             }
         }
     } catch (e) {}
+};
+
+// История сессии: загрузка всех записей за последние 12 часов
+window.fetchHistory = async function() {
+    try {
+        const response = await fetch('https://api.dictum.kz/jobs/history', {
+            credentials: 'include'
+        });
+        if (!response.ok) return;
+
+        const data = await response.json();
+        window.d_jobsHistory = data;
+
+        const ids = data.map(j => j.job_id);
+        const labels = data.map(j => {
+            const d = new Date(j.created_at);
+            return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        });
+
+        setTimeout(() => {
+            if (typeof bubble_fn_history_ids === 'function') bubble_fn_history_ids(ids);
+            if (typeof bubble_fn_history_labels === 'function') bubble_fn_history_labels(labels);
+        }, 400);
+
+        // Загружаем самую свежую завершённую запись в редактор
+        const latestDone = data.find(j => j.status === 'done' && j.result_text);
+        if (latestDone) {
+            setTimeout(() => {
+                if (typeof bubble_fn_save_text === 'function') bubble_fn_save_text(latestDone.result_text);
+            }, 400);
+        } else {
+            // Если свежая запись ещё обрабатывается — подписываемся на поллинг
+            const processing = data.find(j => j.status && (j.status.startsWith('processing') || j.status === 'queued'));
+            if (processing) window.pollForResults(processing.job_id);
+        }
+    } catch (e) {
+        console.error('[fetchHistory] Error:', e);
+    }
+};
+
+// Выбор конкретной записи из истории по job_id (вызывается из Bubble)
+window.selectJob = function(jobId) {
+    const job = window.d_jobsHistory.find(j => j.job_id === jobId);
+    if (job && job.result_text) {
+        if (typeof bubble_fn_save_text === 'function') bubble_fn_save_text(job.result_text);
+    }
 };
 
 window.initRestore = () => {
