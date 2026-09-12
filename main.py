@@ -492,7 +492,7 @@ async def get_jobs_history(
         history.append({
             "job_id": job.job_id,
             "status": job.status,
-            "created_at": job.created_at.isoformat(),
+            "created_at": job.created_at.isoformat() + "Z",
             "result_text": text
         })
 

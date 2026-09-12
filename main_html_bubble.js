@@ -464,6 +464,7 @@ window.pollForResults = async function(jobId) {
                 case "done":
                     clearInterval(interval);
                     window.sendProgressToBubble(100);
+                    window.fetchHistory();
                     if (typeof bubble_fn_save_text === 'function') bubble_fn_save_text(data.result_text);
                     break;
                 case "error":
