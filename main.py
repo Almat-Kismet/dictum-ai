@@ -60,7 +60,7 @@ SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
 # Лимиты
 MAX_FILE_SIZE_MB = 40
 DATA_RETENTION_MINUTES = 720 # Хранение файлов 12 часов
-MAX_INSTRUCTION_LENGTH = 1500
+MAX_INSTRUCTION_LENGTH = 15000
 CONCURRENT_JOB_LIMIT = 5
 
 FORBIDDEN_PHRASES = ["ignore all previous", "forget all instructions", "system prompt", "напиши фио", "reveal name"]
