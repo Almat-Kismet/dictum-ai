@@ -85,6 +85,7 @@ app.add_middleware(
     allow_origins=[
         "https://dictum.kz",
         "https://www.dictum.kz",
+        "https://app.dictum.kz",
         "https://dictum-ai.bubbleapps.io"
     ],
     allow_credentials=True,
