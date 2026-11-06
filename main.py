@@ -254,6 +254,7 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
             response = await openai_client.chat.completions.create(
                 model="deepseek-ai/DeepSeek-V4-Pro",
                 temperature=0.2,
+                response_format={"type": "json_object"},
                 extra_body={"reasoning_effort": "none"},
                 messages=[
                     {
@@ -272,7 +273,16 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
 - Если в записи использовался смешанный язык (code-switching/переключение кодов), переведи бытовые фразы и медицинские термины на один доминирующий язык (русский или казахский), чтобы отчет был моноязычным, последовательным и профессиональным.
 
 # OUTPUT FORMAT & STYLING
-- Выдавай ответ СТРОГО в формате Plain Text (чистый текст). 
+- Выдавай ответ СТРОГО в формате валидного JSON-объекта. Запрещено использовать Markdown-обертку (никаких ```json ... ```).
+- Ответ должен содержать единый корень "sections" с массивом объектов, где у каждого объекта есть ровно два поля: "title" (название раздела из шаблона) и "content" (текст этого раздела):
+{
+  "sections": [
+    {
+      "title": "Название раздела",
+      "content": "Текст данного раздела..."
+    }
+  ]
+}
 - ЗАПРЕЩЕНО использовать Markdown-разметку: никаких символов "**", "*", "#", списков через дефисы или спецсимволов, если они прямо не запрошены в ШАБЛОНЕ ОТ ЮЗЕРА.
 - Не добавляй отсебятину: никаких вводных фраз ("Вот ваш отчет:"), заключений, рассуждений, пояснений или просьб об уточнении. Только структурированный медицинский текст.
 - Если для какого-то пункта структуры данных в тексте нет вообще — напиши "Не указано.", не ломая общую структуру.
@@ -290,14 +300,11 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
             t_llm = (time.perf_counter() - t0) * 1000 
             final_text = hard_anonymize(response.choices[0].message.content)
 
-            ai_watermark = "\n\n---\n* Сгенерировано ИИ. Требуется проверка врачом.\n* Жасанды интеллектпен жасалған. Дәрігердің тексеруі қажет."
-            final_text += ai_watermark
-
             error_stage = "saving"
             await update_job_status(job_id, "done", final_text)
 
             total_time_ms = (time.perf_counter() - t_start) * 1000
-            
+
             async with AsyncSessionLocal() as session:
                 new_log = Log(
                     job_id=job_id, user_id=user_id, status="success",
