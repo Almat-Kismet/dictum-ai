@@ -7,29 +7,31 @@ SCREEN_MARGIN = 24
 RESIZE_BORDER = 7
 INTRO_DURATION_MS = 3000
 ACCENT = "#227D72"
+CONTROL_COLOR = "#677067"
+RESIZE_GRIP_COLOR = "#9CAF9C"
 
 STYLE_SHEET = """
 QWidget {
-    color: #20332F;
+    color: #252D2C;
     font-size: 13px;
 }
 QWidget#floatingWindow { background: transparent; }
 QFrame#surface {
-    background: #FAFCFB;
-    border: 1px solid #CFDDD8;
+    background: #F6F5EF;
+    border: 1px solid #DEDFD5;
     border-radius: 18px;
 }
 QWidget#titleBar { background: transparent; }
 QLabel { background: transparent; border: none; }
-QLabel#titleCaption { color: #63766F; font-size: 11px; font-weight: 600; }
+QLabel#titleCaption { color: #536655; font-size: 11px; font-weight: 600; }
 QLabel#brandTitle { font-size: 22px; font-weight: 600; }
-QLabel#introSubtitle { color: #64776F; font-size: 14px; }
+QLabel#introSubtitle { color: #677067; font-size: 14px; }
 QLabel#authTitle { font-size: 23px; font-weight: 600; }
-QLabel#description { color: #64776F; font-size: 13px; }
-QLabel#footnote { color: #6A7C74; font-size: 11px; }
+QLabel#description { color: #677067; font-size: 13px; }
+QLabel#footnote { color: #677067; font-size: 11px; }
 QLabel#notice {
-    background: #EAF3EF;
-    color: #285B4F;
+    background: #E8F0E5;
+    color: #536655;
     border-radius: 10px;
     padding: 10px;
     font-size: 12px;
@@ -39,20 +41,26 @@ QToolButton {
     border: 1px solid transparent;
     border-radius: 8px;
 }
-QToolButton:hover { background: #EAF0ED; }
-QToolButton:pressed { background: #DCE6E1; }
-QToolButton:focus { border-color: #227D72; }
-QToolButton#closeButton:hover { background: #F8E7E4; }
+QToolButton:hover { background: #E8ECE2; }
+QToolButton:pressed { background: #DEDFD5; }
+QToolButton:focus { border-color: #328660; }
 QPushButton#signIn {
-    color: white;
-    background: #227D72;
+    color: #FFFEFA;
+    background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0,
+                                stop: 0 #328660, stop: 1 #318098);
     border: 2px solid transparent;
     border-radius: 10px;
     padding: 11px 8px;
     font-size: 13px;
     font-weight: 600;
 }
-QPushButton#signIn:hover { background: #1C6D63; }
-QPushButton#signIn:pressed { background: #16594F; }
-QPushButton#signIn:focus { border-color: #92C8BC; }
+QPushButton#signIn:hover {
+    background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0,
+                                stop: 0 #2C7856, stop: 1 #2B7187);
+}
+QPushButton#signIn:pressed {
+    background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0,
+                                stop: 0 #256649, stop: 1 #256174);
+}
+QPushButton#signIn:focus { border-color: #9CAF9C; }
 """

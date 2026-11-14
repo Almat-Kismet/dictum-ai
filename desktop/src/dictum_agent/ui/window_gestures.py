@@ -6,6 +6,8 @@ from PyQt6.QtCore import QPoint, QRect, Qt
 from PyQt6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPen
 from PyQt6.QtWidgets import QWidget
 
+from dictum_agent.ui.styles import RESIZE_GRIP_COLOR
+
 logger = logging.getLogger(__name__)
 
 
@@ -117,7 +119,7 @@ class ResizeHandle(QWidget):
         painter = QPainter(self)
         if self._visible_grip:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(QPen(QColor("#8FA89C"), 1.5, cap=Qt.PenCapStyle.RoundCap))
+            painter.setPen(QPen(QColor(RESIZE_GRIP_COLOR), 1.5, cap=Qt.PenCapStyle.RoundCap))
             for offset in (0, 4, 8):
                 painter.drawLine(6 + offset, 12, 16, 2 + offset)
         else:

@@ -2,7 +2,7 @@ from PyQt6.QtCore import QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QMouseEvent, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QToolButton, QWidget
 
-from dictum_agent.ui.styles import APP_NAME
+from dictum_agent.ui.styles import APP_NAME, CONTROL_COLOR
 from dictum_agent.ui.window_gestures import WindowGestures
 
 
@@ -13,7 +13,7 @@ def control_icon(*, close: bool) -> QIcon:
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(QPen(QColor("#61776D"), 1.4, cap=Qt.PenCapStyle.RoundCap))
+    painter.setPen(QPen(QColor(CONTROL_COLOR), 1.4, cap=Qt.PenCapStyle.RoundCap))
     if close:
         painter.drawLine(4, 4, 12, 12)
         painter.drawLine(4, 12, 12, 4)
