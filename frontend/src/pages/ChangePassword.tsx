@@ -31,11 +31,9 @@ export function ChangePassword({
   ];
   return (
     <>
-      <span className="section-kicker">ПЕРВЫЙ ВХОД</span>
       <h2>Задайте новый пароль</h2>
       <p className="form-description">
-        Сейчас у вас временный пароль. Замените его на собственный, чтобы
-        продолжить работу.
+        Замените временный пароль, чтобы продолжить.
       </p>
       <form
         aria-label="Смена временного пароля"

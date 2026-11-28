@@ -33,9 +33,7 @@ export function App() {
   };
   if (state.kind === "authenticated") return <Home onLogout={logout} />;
   return (
-    <AuthLayout
-      step={state.kind === "challenge" || state.kind === "password" ? 2 : 1}
-    >
+    <AuthLayout>
       {state.kind === "loading" ? (
         <div className="loading-state" role="status">
           <span className="spinner" />

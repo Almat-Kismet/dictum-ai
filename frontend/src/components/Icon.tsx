@@ -88,13 +88,12 @@ export function Icon({
 }
 export function Brand() {
   return (
-    <div className="brand" aria-label="Dictum AI">
-      <span className="brand-mark">
-        <Icon name="wave" />
-      </span>
-      <span>
-        dictum<span className="brand-ai">AI</span>
-      </span>
-    </div>
+    <img
+      className="brand"
+      src="/dictum-logo.png"
+      alt="Dictum"
+      width="1280"
+      height="370"
+    />
   );
 }

@@ -2,7 +2,6 @@ import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { api } from "../auth/api";
 import type { ChallengeResponse } from "../auth/api";
-import { Icon } from "../components/Icon";
 import { FormError, PasswordField, SubmitButton } from "../components/Fields";
 import { useAction } from "../hooks/useAction";
 
@@ -34,11 +33,7 @@ export function Login({
   };
   return (
     <>
-      <span className="section-kicker">РАДЫ ВАС ВИДЕТЬ</span>
       <h2>Войдите в Dictum AI</h2>
-      <p className="form-description">
-        Ваш помощник готов к новому рабочему дню.
-      </p>
       <form onSubmit={submit} aria-label="Вход в аккаунт" aria-busy={busy}>
         <fieldset disabled={busy}>
           <div className="field">
@@ -84,12 +79,6 @@ export function Login({
         </LegalLink>{" "}
         (v1.0 от 25.07.2026)
       </p>
-      <div className="auth-hint">
-        <Icon name="mail" />
-        <span>
-          После ввода пароля отправим код подтверждения на вашу почту.
-        </span>
-      </div>
     </>
   );
 }

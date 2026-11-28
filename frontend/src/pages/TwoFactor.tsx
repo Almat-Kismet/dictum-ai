@@ -118,9 +118,6 @@ export function TwoFactor({
       >
         <Icon name="back" /> Другой аккаунт
       </button>
-      <span className="section-kicker">
-        {sessions ? "ВАШИ УСТРОЙСТВА" : "ЕЩЁ ОДИН ШАГ"}
-      </span>
       <h2 ref={heading} tabIndex={-1}>
         {sessions ? "Выберите сессию" : "Проверьте почту"}
       </h2>
@@ -235,7 +232,6 @@ export function TwoFactor({
             <SubmitButton busy={busy}>Подтвердить вход</SubmitButton>
           </form>
           <div className="resend-row">
-            <span>Не получили письмо?</span>
             <button
               type="button"
               className="text-button"
@@ -246,13 +242,6 @@ export function TwoFactor({
                 ? `Отправить повторно через ${resendLeft} с`
                 : "Отправить код повторно"}
             </button>
-          </div>
-          <div className="auth-hint">
-            <Icon name="mail" />
-            <span>
-              Письмо может прийти с небольшой задержкой. Также проверьте папку
-              «Спам».
-            </span>
           </div>
         </>
       )}
