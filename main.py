@@ -29,6 +29,7 @@ from openai import AsyncOpenAI
 from cryptography.fernet import Fernet
 
 # Подключаем наши модули
+from settings import ALLOWED_ORIGINS
 from database import init_db, get_db, AsyncSessionLocal, Job, Log, Token, User, AuthCode, UserSession, create_audit_log, AuditLog
 from analytics import analytics_router, track_scribe_success, track_result_retrieved
 from auth import auth_router, get_current_user
@@ -82,12 +83,7 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 # --- CORS (КРИТИЧНО ДЛЯ COOKIES) ---
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://dictum.kz",
-        "https://www.dictum.kz",
-        "https://app.dictum.kz",
-        "https://dictum-ai.bubbleapps.io"
-    ],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

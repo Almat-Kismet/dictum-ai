@@ -10,5 +10,6 @@ openai
 sqlalchemy
 asyncpg
 passlib[bcrypt]
+bcrypt>=4,<5
 python-jose[cryptography]
 pydantic[email]

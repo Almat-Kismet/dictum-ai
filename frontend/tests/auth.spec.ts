@@ -1,0 +1,370 @@
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+async function mockApi(
+  page: Page,
+  options: {
+    temporary?: boolean;
+    authenticated?: boolean;
+    sessions?: boolean;
+  } = {},
+) {
+  let authenticated = options.authenticated || false;
+  let temporary = options.temporary || false;
+  let verificationCount = 0;
+  await page.route("**/api/auth/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/me"))
+      return route.fulfill({
+        status: authenticated ? 200 : 401,
+        json: authenticated
+          ? { user_id: "doctor", is_temporary_password: temporary }
+          : { detail: "Not authenticated" },
+      });
+    if (path.endsWith("/login") || path.endsWith("/resend-2fa"))
+      return route.fulfill({
+        json: {
+          status: "2fa_required",
+          pre_auth_token: "test-preauth",
+          expires_in: 300,
+          resend_after: 60,
+        },
+      });
+    if (path.endsWith("/verify-2fa")) {
+      const body = route.request().postDataJSON() as {
+        code: string;
+        kick_session_id?: string;
+      };
+      verificationCount++;
+      if (body.code !== "001234")
+        return route.fulfill({
+          status: 400,
+          json: { detail: "Неверный код подтверждения" },
+        });
+      if (options.sessions && !body.kick_session_id)
+        return route.fulfill({
+          json: {
+            status: "session_limit_exceeded",
+            active_sessions: [
+              {
+                id: "one",
+                ip_address: "10.20.30.40",
+                user_agent: "Chrome/120 Windows",
+                created_at: "2026-11-28T06:00:00Z",
+              },
+              {
+                id: "two",
+                ip_address: "10.21.31.41",
+                user_agent: "Safari/17 Macintosh",
+                created_at: "2026-11-28T07:00:00Z",
+              },
+            ],
+          },
+        });
+      authenticated = true;
+      return route.fulfill({
+        json: {
+          access_token: "never-store-this",
+          is_temporary_password: temporary,
+        },
+      });
+    }
+    if (path.endsWith("/change-password")) {
+      temporary = false;
+      return route.fulfill({ json: { status: "success" } });
+    }
+    if (path.endsWith("/logout")) {
+      authenticated = false;
+      return route.fulfill({ json: { status: "logged_out" } });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+  return { verificationCount: () => verificationCount };
+}
+async function login(page: Page) {
+  await page.goto("/login");
+  await page.getByLabel("Email", { exact: true }).fill("doctor@clinic.kz");
+  await page.getByLabel("Пароль", { exact: true }).fill("Temporary1!");
+  await page.getByRole("button", { name: "Войти", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Проверьте почту" }),
+  ).toBeVisible();
+}
+async function verify(page: Page) {
+  await page.getByLabel("Код подтверждения", { exact: true }).fill("001234");
+  await page.getByRole("button", { name: "Подтвердить вход" }).click();
+}
+
+test("login, 2FA with leading zeros, home, refresh and logout", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await login(page);
+  await verify(page);
+  await expect(
+    page.getByRole("heading", { name: "Ваше рабочее пространство" }),
+  ).toBeVisible();
+  await expect(page).toHaveURL("/");
+  expect(await page.evaluate(() => localStorage.length)).toBe(0);
+  expect(
+    await page.evaluate(() =>
+      sessionStorage.getItem("dictum.auth.challenge.v1"),
+    ),
+  ).toBeNull();
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Ваше рабочее пространство" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Выйти", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Войдите в Dictum AI" }),
+  ).toBeVisible();
+});
+
+test("required password change survives refresh and cannot be bypassed with URL", async ({
+  page,
+}) => {
+  await mockApi(page, { temporary: true });
+  await login(page);
+  await verify(page);
+  await expect(
+    page.getByRole("heading", { name: "Задайте новый пароль" }),
+  ).toBeVisible();
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Задайте новый пароль" }),
+  ).toBeVisible();
+  await expect(page).toHaveURL("/change-password");
+  await page.getByLabel("Текущий пароль", { exact: true }).fill("Temporary1!");
+  await page.getByLabel("Новый пароль", { exact: true }).fill("Permanent2&");
+  await page
+    .getByLabel("Повторите новый пароль", { exact: true })
+    .fill("Different3!");
+  await page.getByRole("button", { name: "Сохранить и продолжить" }).click();
+  await expect(page.getByRole("alert")).toHaveText("Пароли не совпадают");
+  await page
+    .getByLabel("Повторите новый пароль", { exact: true })
+    .fill("Permanent2&");
+  await page.getByRole("button", { name: "Сохранить и продолжить" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Ваше рабочее пространство" }),
+  ).toBeVisible();
+});
+
+test("selects a session to terminate after validating code", async ({
+  page,
+}) => {
+  await mockApi(page, { sessions: true });
+  await login(page);
+  await verify(page);
+  await expect(
+    page.getByRole("heading", { name: "Выберите сессию" }),
+  ).toBeVisible();
+  await expect(page.getByText("IP: 10.20.*.*")).toBeVisible();
+  await expect(page.getByText("10.20.30.40")).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Завершить сессию и войти" })
+    .first()
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Ваше рабочее пространство" }),
+  ).toBeVisible();
+});
+
+test("wrong code stays on verification; challenge survives refresh", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await login(page);
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Проверьте почту" }),
+  ).toBeVisible();
+  await page.getByLabel("Код подтверждения", { exact: true }).fill("999999");
+  await page.getByRole("button", { name: "Подтвердить вход" }).click();
+  await expect(page.getByRole("alert")).toHaveText(
+    "Неверный код подтверждения",
+  );
+  await verify(page);
+  await expect(
+    page.getByRole("heading", { name: "Ваше рабочее пространство" }),
+  ).toBeVisible();
+});
+
+test("expired verification offers login and resend observes cooldown", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.clock.install();
+  await login(page);
+  await expect(
+    page.getByRole("button", { name: /Отправить повторно через/ }),
+  ).toBeDisabled();
+  await page.clock.fastForward(61_000);
+  await page.getByRole("button", { name: "Отправить код повторно" }).click();
+  await expect(page.getByRole("status")).toContainText("Новый код отправлен");
+  await page.clock.fastForward(301_000);
+  await expect(page.getByRole("alert")).toContainText(
+    "Время подтверждения истекло",
+  );
+  await page.getByRole("button", { name: "Вернуться ко входу" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Войдите в Dictum AI" }),
+  ).toBeVisible();
+});
+
+test("network and non-JSON failures are visible and retryable", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.route("**/api/auth/login", (route) =>
+    route.fulfill({
+      status: 502,
+      contentType: "text/html",
+      body: "<h1>Bad gateway</h1>",
+    }),
+  );
+  await page.goto("/");
+  await page.getByLabel("Email", { exact: true }).fill("doctor@clinic.kz");
+  await page.getByLabel("Пароль", { exact: true }).fill("Temporary1!");
+  await page.getByRole("button", { name: "Войти", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Сервис временно недоступен",
+  );
+  await expect(
+    page.getByRole("button", { name: "Войти", exact: true }),
+  ).toBeEnabled();
+});
+
+test("login layout, exact consent text, password visibility and keyboard", async ({
+  page,
+}, testInfo) => {
+  await mockApi(page);
+  await page.goto("/login");
+  await expect(page.locator(".legal")).toHaveText(
+    "Нажимая кнопку «Войти», вы принимаете условия Пользовательского соглашения (v1.0 от 25.07.2026) и даете согласие на обработку данных в соответствии с Политикой конфиденциальности (v1.0 от 25.07.2026)",
+  );
+  const password = page.getByLabel("Пароль", { exact: true });
+  await password.fill("Temporary1!");
+  await page.getByRole("button", { name: "Показать: пароль" }).click();
+  await expect(password).toHaveAttribute("type", "text");
+  await page.getByRole("button", { name: "Скрыть: пароль" }).click();
+  await expect(password).toHaveAttribute("type", "password");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+  await page.screenshot({
+    path: testInfo.outputPath("login.png"),
+    fullPage: true,
+  });
+  await page.getByLabel("Email", { exact: true }).fill("doctor@clinic.kz");
+  await password.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Проверьте почту" }),
+  ).toBeVisible();
+});
+
+test("bootstrap network error does not pretend user logged out", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.route("**/api/auth/me", (route) => route.abort());
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: "Не удалось подключиться" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Попробовать ещё раз" }),
+  ).toBeVisible();
+});
+
+test("account lockout is shown without losing the login form", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.route("**/api/auth/login", (route) =>
+    route.fulfill({
+      status: 423,
+      json: {
+        detail: "Слишком много неудачных попыток. Попробуйте через 15 минут",
+      },
+    }),
+  );
+  await page.goto("/login");
+  await page.getByLabel("Email", { exact: true }).fill("doctor@clinic.kz");
+  await page.getByLabel("Пароль", { exact: true }).fill("Temporary1!");
+  await page.getByRole("button", { name: "Войти", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("через 15 минут");
+  await expect(page.getByLabel("Email", { exact: true })).toHaveValue(
+    "doctor@clinic.kz",
+  );
+});
+
+test("expired pre-auth token returns to login with a message", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.route("**/api/auth/verify-2fa", (route) =>
+    route.fulfill({
+      status: 401,
+      json: { detail: "Сессия подтверждения истекла" },
+    }),
+  );
+  await login(page);
+  await verify(page);
+  await expect(
+    page.getByRole("heading", { name: "Войдите в Dictum AI" }),
+  ).toBeVisible();
+  await expect(page.getByRole("status")).toContainText(
+    "Сессия подтверждения истекла",
+  );
+});
+
+test("failed logout leaves a retryable error on the home page", async ({
+  page,
+}) => {
+  await mockApi(page, { authenticated: true });
+  await page.route("**/api/auth/logout", (route) => route.abort());
+  await page.goto("/");
+  await page.getByRole("button", { name: "Выйти", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Не удалось связаться с сервером",
+  );
+  await expect(
+    page.getByRole("heading", { name: "Ваше рабочее пространство" }),
+  ).toBeVisible();
+});
+
+test("unexpected successful response is rejected", async ({ page }) => {
+  await mockApi(page);
+  await page.route("**/api/auth/me", (route) => route.fulfill({ json: {} }));
+  await page.goto("/");
+  await expect(
+    page.getByText("Сервер вернул некорректный ответ. Попробуйте позже."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Ваше рабочее пространство" }),
+  ).toHaveCount(0);
+});
+
+test("missing session cookie after verification gives a useful error", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.route("**/api/auth/me", (route) =>
+    route.fulfill({ status: 401, json: { detail: "No cookie" } }),
+  );
+  await login(page);
+  await verify(page);
+  await expect(
+    page.getByText(
+      "Не удалось сохранить сессию. Разрешите cookie для приложения и войдите заново.",
+    ),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Вернуться ко входу" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Войдите в Dictum AI" }),
+  ).toBeVisible();
+});

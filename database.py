@@ -8,6 +8,8 @@ from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sess
 from sqlalchemy.orm import declarative_base, Mapped, mapped_column, relationship
 from sqlalchemy import String, Integer, Float, DateTime, LargeBinary, Text, text, ForeignKey
 
+import settings  # noqa: F401 — load .env before reading DATABASE_URL
+
 DATABASE_URL = os.getenv("DATABASE_URL")
 
 engine = create_async_engine(DATABASE_URL, echo=False)

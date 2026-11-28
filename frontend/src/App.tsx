@@ -1,0 +1,91 @@
+import { useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { useAuth } from "./auth/useAuth";
+import { AuthLayout } from "./components/AuthLayout";
+import { Icon } from "./components/Icon";
+import { Login } from "./pages/Login";
+import { TwoFactor } from "./pages/TwoFactor";
+import { ChangePassword } from "./pages/ChangePassword";
+import { Home } from "./pages/Home";
+
+export function App() {
+  const { state, startChallenge, goToLogin, refresh, completeLogin, logout } =
+    useAuth();
+  const [notice, setNotice] = useState("");
+  const navigate = useNavigate();
+  const location = useLocation();
+  useEffect(() => {
+    if (state.kind === "loading" || state.kind === "error") return;
+    const path =
+      state.kind === "authenticated"
+        ? "/"
+        : state.kind === "password"
+          ? "/change-password"
+          : state.kind === "challenge"
+            ? "/verify"
+            : "/login";
+    if (location.pathname !== path) void navigate(path, { replace: true });
+    document.title = `${state.kind === "authenticated" ? "Личный кабинет" : state.kind === "password" ? "Новый пароль" : state.kind === "challenge" ? "Подтверждение входа" : "Вход"} · Dictum AI`;
+  }, [state.kind, location.pathname, navigate]);
+  const expired = () => {
+    setNotice("Сессия подтверждения истекла. Войдите заново.");
+    goToLogin();
+  };
+  if (state.kind === "authenticated") return <Home onLogout={logout} />;
+  return (
+    <AuthLayout
+      step={state.kind === "challenge" || state.kind === "password" ? 2 : 1}
+    >
+      {state.kind === "loading" ? (
+        <div className="loading-state" role="status">
+          <span className="spinner" />
+          <p>Проверяем вашу сессию…</p>
+        </div>
+      ) : state.kind === "error" ? (
+        <>
+          <h2>Не удалось подключиться</h2>
+          <p className="form-description">{state.message}</p>
+          <button className="primary-button" onClick={() => void refresh()}>
+            Попробовать ещё раз
+            <Icon name="arrow" />
+          </button>
+          <button
+            type="button"
+            className="text-button password-logout"
+            onClick={goToLogin}
+          >
+            Вернуться ко входу
+          </button>
+        </>
+      ) : state.kind === "login" ? (
+        <>
+          {notice && (
+            <div className="notice" role="status">
+              {notice}
+            </div>
+          )}
+          <Login
+            onChallenge={(data, email) => {
+              setNotice("");
+              startChallenge(data, email);
+            }}
+          />
+        </>
+      ) : state.kind === "challenge" ? (
+        <TwoFactor
+          challenge={state.challenge}
+          onChallenge={startChallenge}
+          onComplete={completeLogin}
+          onBack={goToLogin}
+          onExpired={expired}
+        />
+      ) : (
+        <ChangePassword
+          onComplete={refresh}
+          onLogout={logout}
+          onExpired={expired}
+        />
+      )}
+    </AuthLayout>
+  );
+}
