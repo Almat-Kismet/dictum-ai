@@ -1,5 +1,8 @@
 import { useEffect, useRef } from "react";
 
+const BAR_COUNT = 49;
+const SAMPLE_INTERVAL = 50;
+
 export function Waveform({
   analyser,
   active,
@@ -12,49 +15,86 @@ export function Waveform({
     const element = canvas.current;
     const context = element?.getContext("2d");
     if (!element || !context) return;
+
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const data = new Uint8Array(analyser?.frequencyBinCount ?? 128);
+    const data = new Uint8Array(analyser?.fftSize ?? 256);
+    const levels = new Array<number>(BAR_COUNT).fill(0);
     let frame = 0;
-    const draw = () => {
-      const width = element.width;
-      const height = element.height;
+    let lastSample: number | null = null;
+    let previousTime: number | null = null;
+    let level = 0;
+    let width = 0;
+    let height = 0;
+
+    const paint = () => {
       context.clearRect(0, 0, width, height);
-      if (active && analyser) analyser.getByteFrequencyData(data);
-      const count = 49;
-      const step = width / count;
-      for (let i = 0; i < count; i++) {
-        const signal =
-          active && !reduced.matches
-            ? (data[Math.floor((i / count) * data.length)] || 0) / 255
-            : 0;
-        const envelope = Math.sin(((i + 1) / (count + 1)) * Math.PI);
-        const bar = Math.max(
-          5,
-          10 * envelope + signal * height * 0.85 * envelope,
-        );
-        context.fillStyle = active ? "#33836c" : "#a7b5ac";
+      const step = width / BAR_COUNT;
+      const barWidth = Math.min(5, step * 0.55);
+      context.fillStyle = active ? "#33836c" : "#a7b5ac";
+      levels.forEach((value, index) => {
+        const barHeight = 4 + value * Math.max(0, height - 12);
         context.beginPath();
         context.roundRect(
-          i * step + 2,
-          (height - bar) / 2,
-          Math.max(2, step - 5),
-          bar,
-          4,
+          (index + 0.5) * step - barWidth / 2,
+          (height - barHeight) / 2,
+          barWidth,
+          barHeight,
+          barWidth / 2,
         );
         context.fill();
-      }
-      if (active && !reduced.matches) frame = requestAnimationFrame(draw);
+      });
     };
-    draw();
-    return () => cancelAnimationFrame(frame);
+    const resize = () => {
+      const bounds = element.getBoundingClientRect();
+      width = bounds.width;
+      height = bounds.height;
+      const ratio = window.devicePixelRatio || 1;
+      element.width = Math.round(width * ratio);
+      element.height = Math.round(height * ratio);
+      context.setTransform(ratio, 0, 0, ratio, 0, 0);
+      paint();
+    };
+    const draw = (time: number) => {
+      if (!active || !analyser || reduced.matches) return;
+      analyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (const sample of data) sum += ((sample - 128) / 128) ** 2;
+      // RMS tracks microphone volume independently of speech frequency.
+      const target = Math.min(1, Math.sqrt(sum / data.length) * 4);
+      const elapsed = Math.min(100, Math.max(0, time - (previousTime ?? time)));
+      previousTime = time;
+      const smoothing = 1 - Math.exp(-elapsed / (target > level ? 40 : 160));
+      level += (target - level) * smoothing;
+      if (lastSample === null || time - lastSample >= SAMPLE_INTERVAL) {
+        levels.shift();
+        levels.push(level);
+        lastSample = time;
+      }
+      paint();
+      frame = requestAnimationFrame(draw);
+    };
+    const restart = () => {
+      cancelAnimationFrame(frame);
+      levels.fill(0);
+      level = 0;
+      lastSample = null;
+      previousTime = null;
+      paint();
+      if (active && analyser && !reduced.matches)
+        frame = requestAnimationFrame(draw);
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(element);
+    window.addEventListener("resize", resize);
+    reduced.addEventListener("change", restart);
+    resize();
+    restart();
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener("resize", resize);
+      reduced.removeEventListener("change", restart);
+    };
   }, [analyser, active]);
-  return (
-    <canvas
-      ref={canvas}
-      className="audio-waveform"
-      width="660"
-      height="220"
-      aria-hidden="true"
-    />
-  );
+  return <canvas ref={canvas} className="audio-waveform" aria-hidden="true" />;
 }

@@ -1433,8 +1433,8 @@
 }
 .audio-waveform {
   display: block;
-  width: min(100%, 660px);
-  height: clamp(120px, 20vw, 220px);
+  width: min(100%, 520px);
+  height: clamp(100px, 16vw, 160px);
   margin: 12px 0 20px;
 }
 .recorder-controls {

@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "../components/Icon";
-import { PageHeading } from "../workspace/components";
 import { useDemo } from "../workspace/DemoContext";
 import { useRecording } from "../recording/RecordingContext";
 import { Waveform } from "../recording/Waveform";
@@ -17,7 +16,7 @@ export function Home() {
   const title = recording.restoring
     ? "Восстанавливаем консультацию"
     : phase === "idle"
-      ? "Начните с разговора"
+      ? ""
       : phase === "requesting"
         ? "Подключаем микрофон"
         : phase === "recording"
@@ -39,30 +38,16 @@ export function Home() {
   };
   return (
     <div className="recording-page">
-      <PageHeading title="Запись приёма" />
+      <h1 className="visually-hidden">Запись приёма</h1>
       <section
         className={`recorder recorder-${phase}`}
         aria-label="Запись консультации"
       >
-        <div
-          className={`recorder-intro ${phase === "idle" ? "recorder-idle" : ""}`}
-        >
-          <span className="eyebrow">КОНСУЛЬТАЦИЯ</span>
-          <h2 aria-live="polite">{title}</h2>
-          <p>
-            {phase === "idle"
-              ? "Подтвердите согласие пациента и нажмите на микрофон."
-              : phase === "recording"
-                ? "Запись с микрофона включена."
-                : phase === "paused"
-                  ? "Продолжите разговор или отправьте запись на обработку."
-                  : phase === "done"
-                    ? "Откройте протокол и проверьте его перед использованием."
-                    : processing
-                      ? "Вы можете перейти в историю. Обработка продолжится."
-                      : ""}
-          </p>
-        </div>
+        {title && (
+          <div className="recorder-intro">
+            <h2 aria-live="polite">{title}</h2>
+          </div>
+        )}
         {import.meta.env.VITE_DEMO_MODE === "true" && (
           <p className="recorder-footnote">
             Локальное демо: микрофон работает, аудио не передаётся в ИИ.
@@ -91,11 +76,6 @@ export function Home() {
                   <Icon name="mic" />
                 )}
               </button>
-            </div>
-            <div className="recorder-status" role="status">
-              {consent
-                ? "Всё готово к началу"
-                : "Ожидаем подтверждения согласия"}
             </div>
             <label className={`consent-card ${consent ? "is-checked" : ""}`}>
               <input
@@ -202,9 +182,6 @@ export function Home() {
               >
                 <span style={{ width: `${progress}%` }} />
               </div>
-              <p className="recorder-footnote">
-                Прогресс оценивается по этапам обработки.
-              </p>
             </div>
           </>
         )}

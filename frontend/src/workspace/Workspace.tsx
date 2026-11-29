@@ -114,20 +114,15 @@ function WorkspaceLayout({ onLogout }: { onLogout: () => Promise<void> }) {
         tabIndex={-1}
       >
         <FormError message={error} />
-        {pathname !== "/" &&
-          (active ||
-            recording.phase === "processing" ||
-            recording.phase === "done") && (
-            <Link className="consultation-banner" to="/">
-              <Icon name="mic" />
-              {recording.phase === "done"
-                ? "Протокол готов — открыть консультацию"
-                : recording.phase === "processing"
-                  ? "Консультация обрабатывается"
-                  : "Консультация продолжается — вернуться к записи"}
-              <Icon name="arrow" />
-            </Link>
-          )}
+        {pathname !== "/" && (active || recording.phase === "processing") && (
+          <Link className="consultation-banner" to="/">
+            <Icon name="mic" />
+            {recording.phase === "processing"
+              ? "Консультация обрабатывается"
+              : "Консультация продолжается — вернуться к записи"}
+            <Icon name="arrow" />
+          </Link>
+        )}
         <Outlet />
       </main>
     </div>

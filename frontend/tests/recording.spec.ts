@@ -162,6 +162,7 @@ test("records real browser audio, uploads correct MIME and consent, processes, o
   });
   await page.getByRole("link", { name: "Открыть протокол приёма" }).click();
   await expect(page).toHaveURL("/history/own-job");
+  await expect(page.locator(".consultation-banner")).toHaveCount(0);
   await expect(
     page.getByRole("region", { name: "Превью консультативного листа" }),
   ).toContainText("Тестовая консультация.");
