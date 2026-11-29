@@ -1,5 +1,6 @@
 """Processing failures must not report success or erase an already saved report."""
 import os
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -45,7 +46,9 @@ class ProcessingTests(unittest.IsolatedAsyncioTestCase):
             file.write(b"test-only")
             path = file.name
         status = AsyncMock()
-        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Test report"))])
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+            content=json.dumps({"sections": [{"title": "Custom heading", "content": "Test report"}]})
+        ))])
         try:
             with patch.object(main, "update_job_status", status), \
                  patch.object(main, "compress_audio", AsyncMock(return_value=path)), \
@@ -60,6 +63,8 @@ class ProcessingTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status.call_args.args[1], "done")
             self.assertIn("Test report", status.call_args.args[2])
             self.assertIn("Требуется проверка врачом", status.call_args.args[2])
+            saved = json.loads(status.call_args.args[2])
+            self.assertEqual(saved["sections"][0], {"title": "Custom heading", "content": "Test report"})
             self.assertFalse(Path(path).exists())
         finally:
             Path(path).unlink(missing_ok=True)
@@ -73,3 +78,22 @@ class ProcessingTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RuntimeError):
                 await main.update_job_status("job", "done", "Test report")
             db.rollback.assert_awaited_once()
+
+
+class ReportContractTests(unittest.TestCase):
+    def test_anonymization_preserves_json_and_section_boundaries(self):
+        saved = main.prepare_report(json.dumps({"sections": [
+            {"title": "Осмотр", "content": 'Текст с "кавычками"\nИИН 123456789012'},
+            {"title": "План", "content": "Не указано."},
+        ]}, ensure_ascii=False))
+        sections = json.loads(saved)["sections"]
+        self.assertEqual(sections[0]["content"], 'Текст с "кавычками"\nИИН [ИИН УДАЛЕН]')
+        self.assertEqual(sections[1], {"title": "План", "content": "Не указано."})
+        self.assertIn("Требуется проверка врачом", sections[-1]["content"])
+
+    def test_invalid_model_output_is_rejected(self):
+        for content in (None, "", "plain text", "{}", "[]", '{"sections": []}',
+                        '{"sections": [{"title": "План", "content": null}]}',
+                        '{"sections": [{"title": "План"}]}'):
+            with self.subTest(content=content), self.assertRaises(ValueError):
+                main.prepare_report(content)

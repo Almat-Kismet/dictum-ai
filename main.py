@@ -1,4 +1,5 @@
 import os
+import json
 import re
 import logging
 import asyncio
@@ -152,6 +153,29 @@ def hard_anonymize(text: str) -> str:
     text = re.sub(r'\b\d{12}\b', '[ИИН УДАЛЕН]', text)
     text = re.sub(r'(\+?7|8)[\s-]?(?:\d{3})[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}', '[ТЕЛ УДАЛЕН]', text)
     return text
+
+def prepare_report(content: Optional[str]) -> str:
+    """Validate the model contract and keep the saved report valid JSON."""
+    if not content:
+        raise ValueError("Empty model report")
+    report = json.loads(content)
+    if not isinstance(report, dict) or not isinstance(report.get("sections"), list) or not report["sections"]:
+        raise ValueError("Invalid report sections")
+    sections = []
+    for section in report["sections"]:
+        if (
+            not isinstance(section, dict)
+            or set(section) != {"title", "content"}
+            or not isinstance(section["title"], str)
+            or not isinstance(section["content"], str)
+        ):
+            raise ValueError("Invalid report section")
+        sections.append({key: hard_anonymize(section[key]) for key in ("title", "content")})
+    sections.append({
+        "title": "",
+        "content": "* Сгенерировано ИИ. Требуется проверка врачом.\n* Жасанды интеллектпен жасалған. Дәрігердің тексеруі қажет.",
+    })
+    return json.dumps({"sections": sections}, ensure_ascii=False)
 
 def build_safe_error_message(stage: Optional[str], exc: Exception) -> str:
     stage_name = stage or "unknown"
@@ -325,10 +349,7 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
                 ]
             )
             t_llm = (time.perf_counter() - t0) * 1000 
-            final_text = hard_anonymize(response.choices[0].message.content)
-
-            ai_watermark = "\n\n---\n* Сгенерировано ИИ. Требуется проверка врачом.\n* Жасанды интеллектпен жасалған. Дәрігердің тексеруі қажет."
-            final_text += ai_watermark
+            final_text = prepare_report(response.choices[0].message.content)
 
             error_stage = "saving"
             await update_job_status(job_id, "done", final_text)

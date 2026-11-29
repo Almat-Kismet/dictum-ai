@@ -1,6 +1,92 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { demoRecordings } from "../src/workspace/demo";
+import { reportSections } from "../src/recording/useJobs";
+
+const jsonSections = [
+  {
+    title: "Особенности осмотра",
+    content: 'Текст с "кавычками"\nВторая строка.',
+  },
+  { title: "План наблюдения", content: "Повторный приём." },
+];
+const warning = "* Сгенерировано ИИ. Требуется проверка врачом.";
+
+for (const variant of ["json", "legacy-watermark", "fenced-json"]) {
+  test(`structured report supports separate copy and hidden headings: ${variant}`, async ({
+    page,
+  }) => {
+    const json = JSON.stringify({ sections: jsonSections });
+    const result =
+      variant === "legacy-watermark"
+        ? `${json}\n\n---\n${warning}`
+        : variant === "fenced-json"
+          ? `\`\`\`json\n${json}\n\`\`\``
+          : json;
+    await page.route("**/api/status/structured", (route) =>
+      route.fulfill({
+        json: { status: "done", result_text: result },
+      }),
+    );
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (text: string) => {
+            (window as unknown as { copiedText: string }).copiedText = text;
+          },
+        },
+      });
+    });
+    await page.goto("/history/structured");
+    const preview = page.getByRole("region", {
+      name: "Превью консультативного листа",
+    });
+    await expect(
+      preview.getByRole("heading", { name: jsonSections[0].title }),
+    ).toBeVisible();
+    await expect(preview).not.toContainText('"sections"');
+    if (variant === "legacy-watermark")
+      await expect(preview).toContainText(warning);
+    await page.getByRole("checkbox", { name: /По отдельности/ }).check();
+    await page
+      .getByRole("button", {
+        name: `Копировать раздел «${jsonSections[0].title}»`,
+      })
+      .click();
+    const copied = () =>
+      page.evaluate(
+        () => (window as unknown as { copiedText: string }).copiedText,
+      );
+    await expect
+      .poll(copied)
+      .toBe(`${jsonSections[0].title}\n${jsonSections[0].content}`);
+    await page.getByRole("checkbox", { name: /С заголовками/ }).uncheck();
+    await expect(preview.getByRole("heading")).toHaveCount(0);
+    await page
+      .getByRole("button", {
+        name: `Копировать раздел «${jsonSections[0].title}»`,
+      })
+      .click();
+    await expect.poll(copied).toBe(jsonSections[0].content);
+    await page.getByRole("button", { name: "Копировать все секции" }).click();
+    await expect
+      .poll(copied)
+      .toBe(
+        jsonSections.map((section) => section.content).join("\n\n") +
+          (variant === "legacy-watermark" ? `\n\n${warning}` : ""),
+      );
+  });
+}
+
+test("invalid JSON sections preserve the entire original report", () => {
+  for (const text of [
+    '{"sections":',
+    '{"sections": []}',
+    '{"sections": [{"title": "План", "content": null}]}',
+  ]) {
+    expect(reportSections(text)).toEqual([{ id: "report", title: "", text }]);
+  }
+});
 
 async function authenticate(page: Page) {
   await page.route("**/api/auth/me", (route) =>
