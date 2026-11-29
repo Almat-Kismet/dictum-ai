@@ -368,3 +368,91 @@ test("missing session cookie after verification gives a useful error", async ({
     page.getByRole("heading", { name: "Войдите в Dictum AI" }),
   ).toBeVisible();
 });
+
+test("legacy login response without timing metadata still requires 2FA and completes login", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.route("**/api/auth/login", (route) =>
+    route.fulfill({
+      json: { status: "2fa_required", pre_auth_token: "legacy-preauth" },
+    }),
+  );
+  await login(page);
+  await expect(page).toHaveURL("/verify");
+  await expect(
+    page.getByLabel("Код подтверждения", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Запись приёма" }),
+  ).toHaveCount(0);
+  await expect(page.getByText(/Код действует ещё/)).not.toContainText("NaN");
+  await page.reload();
+  await expect(
+    page.getByLabel("Код подтверждения", { exact: true }),
+  ).toBeVisible();
+  await verify(page);
+  await expect(
+    page.getByRole("heading", { name: "Запись приёма" }),
+  ).toBeVisible();
+});
+
+test("legacy server without resend keeps verification available and explains how to get another code", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.route("**/api/auth/login", (route) =>
+    route.fulfill({
+      json: { status: "2fa_required", pre_auth_token: "legacy-preauth" },
+    }),
+  );
+  await page.route("**/api/auth/resend-2fa", (route) =>
+    route.fulfill({ status: 404, json: { detail: "Not Found" } }),
+  );
+  await page.clock.install();
+  await login(page);
+  await page.clock.fastForward(61_000);
+  await page
+    .getByRole("button", { name: "Отправить код повторно", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Повторная отправка пока недоступна на сервере",
+  );
+  await verify(page);
+  await expect(
+    page.getByRole("heading", { name: "Запись приёма" }),
+  ).toBeVisible();
+});
+
+test("challenge compatibility rejects missing tokens and invalid timing metadata", async ({
+  page,
+}) => {
+  await mockApi(page);
+  for (const fields of [
+    { pre_auth_token: "" },
+    { expires_in: 0 },
+    { expires_in: "300" },
+    { resend_after: -1 },
+    { expires_in: null },
+  ]) {
+    await page.route("**/api/auth/login", (route) =>
+      route.fulfill({
+        json: {
+          status: "2fa_required",
+          pre_auth_token: "test-preauth",
+          ...fields,
+        },
+      }),
+    );
+    await page.goto("/login");
+    await page.getByLabel("Email", { exact: true }).fill("doctor@clinic.kz");
+    await page.getByLabel("Пароль", { exact: true }).fill("Temporary1!");
+    await page.getByRole("button", { name: "Войти", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText(
+      "Сервер вернул некорректный ответ",
+    );
+    await expect(
+      page.getByLabel("Код подтверждения", { exact: true }),
+    ).toHaveCount(0);
+  }
+});

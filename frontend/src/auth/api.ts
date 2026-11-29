@@ -95,10 +95,33 @@ const isChallenge = (data: Record<string, unknown>) =>
   data.status === "2fa_required" &&
   typeof data.pre_auth_token === "string" &&
   data.pre_auth_token.length > 0 &&
-  typeof data.expires_in === "number" &&
-  data.expires_in > 0 &&
-  typeof data.resend_after === "number" &&
-  data.resend_after >= 0;
+  (data.expires_in === undefined ||
+    (typeof data.expires_in === "number" &&
+      Number.isFinite(data.expires_in) &&
+      data.expires_in > 0)) &&
+  (data.resend_after === undefined ||
+    (typeof data.resend_after === "number" &&
+      Number.isFinite(data.resend_after) &&
+      data.resend_after >= 0));
+
+async function requestChallenge(
+  path: string,
+  init: RequestInit,
+): Promise<ChallengeResponse> {
+  const data = await request<
+    Omit<ChallengeResponse, "expires_in" | "resend_after"> & {
+      expires_in?: number;
+      resend_after?: number;
+    }
+  >(path, init, isChallenge);
+  // The original Bubble backend omits timing metadata; its code TTL is 5 minutes.
+  // These values drive the UI only. The server still verifies token/code expiry.
+  return {
+    ...data,
+    expires_in: data.expires_in ?? 300,
+    resend_after: data.resend_after ?? 60,
+  };
+}
 const isUser = (data: Record<string, unknown>) =>
   typeof data.user_id === "string" &&
   typeof data.is_temporary_password === "boolean";
@@ -123,15 +146,11 @@ const isVerification = (data: Record<string, unknown>) =>
 export const api = {
   me: () => request<CurrentUser>("/auth/me", {}, isUser),
   login: (email: string, password: string) =>
-    request<ChallengeResponse>(
-      "/auth/login",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ username: email.trim(), password }),
-      },
-      isChallenge,
-    ),
+    requestChallenge("/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ username: email.trim(), password }),
+    }),
   verify: (token: string, code: string, sessionId?: string) =>
     request<VerifyResult>(
       "/auth/verify-2fa",
@@ -144,15 +163,21 @@ export const api = {
       },
       isVerification,
     ),
-  resend: (token: string) =>
-    request<ChallengeResponse>(
-      "/auth/resend-2fa",
-      {
+  resend: async (token: string) => {
+    try {
+      return await requestChallenge("/auth/resend-2fa", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
-      },
-      isChallenge,
-    ),
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404)
+        throw new ApiError(
+          "Повторная отправка пока недоступна на сервере. Чтобы получить новый код, вернитесь ко входу кнопкой «Другой аккаунт» и введите email и пароль заново.",
+          404,
+        );
+      throw error;
+    }
+  },
   changePassword: (oldPassword: string, newPassword: string) =>
     request(
       "/auth/change-password",
