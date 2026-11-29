@@ -1,6 +1,6 @@
 import os
+import json
 import re
-import shutil
 import logging
 import asyncio
 import uuid
@@ -29,10 +29,12 @@ from openai import AsyncOpenAI
 from cryptography.fernet import Fernet
 
 # Подключаем наши модули
+from settings import ALLOWED_ORIGINS
 from database import init_db, get_db, AsyncSessionLocal, Job, Log, Token, User, AuthCode, UserSession, create_audit_log, AuditLog
 from analytics import analytics_router, track_scribe_success, track_result_retrieved
 from auth import auth_router, get_current_user
 from audit import audit_router
+from uploads import accept_upload
 
 # --- 1. ENV CHECK ---
 load_dotenv()
@@ -58,7 +60,6 @@ SMTP_USER = os.getenv("SMTP_USER")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
 
 # Лимиты
-MAX_FILE_SIZE_MB = 40
 DATA_RETENTION_MINUTES = 720 # Хранение файлов 12 часов
 MAX_INSTRUCTION_LENGTH = 15000
 CONCURRENT_JOB_LIMIT = 5
@@ -82,12 +83,7 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 # --- CORS (КРИТИЧНО ДЛЯ COOKIES) ---
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://dictum.kz",
-        "https://www.dictum.kz",
-        "https://app.dictum.kz",
-        "https://dictum-ai.bubbleapps.io"
-    ],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -158,27 +154,79 @@ def hard_anonymize(text: str) -> str:
     text = re.sub(r'(\+?7|8)[\s-]?(?:\d{3})[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}', '[ТЕЛ УДАЛЕН]', text)
     return text
 
+def prepare_report(content: Optional[str]) -> str:
+    """Validate the model contract and keep the saved report valid JSON."""
+    if not content:
+        raise ValueError("Empty model report")
+    report = json.loads(content)
+    if not isinstance(report, dict) or not isinstance(report.get("sections"), list) or not report["sections"]:
+        raise ValueError("Invalid report sections")
+    sections = []
+    for section in report["sections"]:
+        if (
+            not isinstance(section, dict)
+            or set(section) != {"title", "content"}
+            or not isinstance(section["title"], str)
+            or not isinstance(section["content"], str)
+        ):
+            raise ValueError("Invalid report section")
+        sections.append({key: hard_anonymize(section[key]) for key in ("title", "content")})
+    sections.append({
+        "title": "",
+        "content": "* Сгенерировано ИИ. Требуется проверка врачом.\n* Жасанды интеллектпен жасалған. Дәрігердің тексеруі қажет.",
+    })
+    return json.dumps({"sections": sections}, ensure_ascii=False)
+
 def build_safe_error_message(stage: Optional[str], exc: Exception) -> str:
     stage_name = stage or "unknown"
     return f"Job failed at {stage_name} stage: {type(exc).__name__}"
 
-async def compress_audio(input_path: str) -> str:
+async def audio_duration(path: str) -> float:
+    process = await asyncio.create_subprocess_exec(
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", path,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )
     try:
-        mp3_temp = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
-        mp3_path = mp3_temp.name
-        mp3_temp.close()
+        output, _ = await asyncio.wait_for(process.communicate(), 30)
+    except asyncio.TimeoutError:
+        process.kill()
+        await process.wait()
+        raise ValueError("Audio duration check timed out")
+    duration = float(output.decode().strip())
+    if process.returncode != 0 or not 0 < duration < float("inf"):
+        raise ValueError("Invalid audio duration")
+    return duration
+
+
+async def compress_audio(input_path: str) -> str:
+    mp3_temp = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
+    mp3_path = mp3_temp.name
+    mp3_temp.close()
+    keep_output = False
+    try:
         process = await asyncio.create_subprocess_exec(
             "ffmpeg", "-y", "-i", input_path, "-vn", "-ar", "16000", "-ac", "1", "-b:a", "48k",
-            mp3_path, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
+            mp3_path, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
         )
-        try: await asyncio.wait_for(process.wait(), timeout=120.0)
+        try:
+            await asyncio.wait_for(process.wait(), timeout=120)
         except asyncio.TimeoutError:
             process.kill()
             await process.wait()
             return input_path
-        if os.path.exists(mp3_path) and os.path.getsize(mp3_path) > 1024: return mp3_path
+        if process.returncode == 0 and os.path.getsize(mp3_path) > 1024:
+            keep_output = True
+            return mp3_path
         return input_path
-    except: return input_path
+    except OSError:
+        return input_path
+    finally:
+        if not keep_output:
+            try:
+                os.unlink(mp3_path)
+            except FileNotFoundError:
+                pass
 
 async def transcribe_with_retry(filepath):
     for attempt in range(2):
@@ -219,7 +267,8 @@ async def update_job_status(job_id: str, status: str, text: Optional[str] = None
             await session.commit()
         except Exception as e:
             await session.rollback() 
-            logging.error(f"Database error in update_job_status for {job_id}: {e}")
+            logging.error(f"Database error in update_job_status for {job_id}: {type(e).__name__}")
+            raise
 
 # --- WORKER ---
 async def process_job(job_id: str, temp_file_path: str, user_instruction: str, user_id: str):
@@ -228,18 +277,21 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
         t_start = time.perf_counter()
         t_transcribe, t_llm, duration, file_size_mb = 0.0, 0.0, 0.0, 0.0
         error_stage = None
+        result_saved = False
         
         try:
             error_stage = "validation"
             await update_job_status(job_id, "processing_validation")
             
             file_size_mb = os.path.getsize(temp_file_path) / (1024 * 1024)
-            duration = file_size_mb * 2 
 
             error_stage = "compression"
             await update_job_status(job_id, "processing_compression")
             final_file = await compress_audio(temp_file_path)
             files_to_cleanup.add(final_file)
+            duration = await audio_duration(final_file)
+            if duration > 3601:
+                raise ValueError("Audio exceeds one hour")
 
             error_stage = "transcription"
             await update_job_status(job_id, "processing_transcription")
@@ -272,7 +324,16 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
 - Если в записи использовался смешанный язык (code-switching/переключение кодов), переведи бытовые фразы и медицинские термины на один доминирующий язык (русский или казахский), чтобы отчет был моноязычным, последовательным и профессиональным.
 
 # OUTPUT FORMAT & STYLING
-- Выдавай ответ СТРОГО в формате Plain Text (чистый текст). 
+- Выдавай ответ СТРОГО в формате валидного JSON-объекта. Запрещено использовать Markdown-обертку (никаких ```json ... ```).
+- Ответ должен содержать единый корень "sections" с массивом объектов, где у каждого объекта есть ровно два поля: "title" (название раздела из шаблона) и "content" (текст этого раздела):
+{
+  "sections": [
+    {
+      "title": "Название раздела",
+      "content": "Текст данного раздела..."
+    }
+  ]
+}
 - ЗАПРЕЩЕНО использовать Markdown-разметку: никаких символов "**", "*", "#", списков через дефисы или спецсимволов, если они прямо не запрошены в ШАБЛОНЕ ОТ ЮЗЕРА.
 - Не добавляй отсебятину: никаких вводных фраз ("Вот ваш отчет:"), заключений, рассуждений, пояснений или просьб об уточнении. Только структурированный медицинский текст.
 - Если для какого-то пункта структуры данных в тексте нет вообще — напиши "Не указано.", не ломая общую структуру.
@@ -288,13 +349,11 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
                 ]
             )
             t_llm = (time.perf_counter() - t0) * 1000 
-            final_text = hard_anonymize(response.choices[0].message.content)
-
-            ai_watermark = "\n\n---\n* Сгенерировано ИИ. Требуется проверка врачом.\n* Жасанды интеллектпен жасалған. Дәрігердің тексеруі қажет."
-            final_text += ai_watermark
+            final_text = prepare_report(response.choices[0].message.content)
 
             error_stage = "saving"
             await update_job_status(job_id, "done", final_text)
+            result_saved = True
 
             total_time_ms = (time.perf_counter() - t_start) * 1000
             
@@ -331,7 +390,8 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
             logging.error(f"Job {job_id} failed: {safe_msg}")
 
             try:
-                await update_job_status(job_id, "error")
+                if not result_saved:
+                    await update_job_status(job_id, "error")
             except Exception as db_err:
                 logging.error(f"Failed to update job status for {job_id}: {db_err}")
 
@@ -393,45 +453,15 @@ async def start_upload(
     user_instruction: str = Form(""), 
     patient_consent: bool = Form(...),
     x_upload_token: str = Header(...),
+    x_request_id: Optional[uuid.UUID] = Header(None),
     current_user: User = Depends(get_current_user), 
     db: AsyncSession = Depends(get_db)
 ):
-    if not current_user.subscription_expires_at or current_user.subscription_expires_at < datetime.utcnow():
-        raise HTTPException(status_code=402, detail="У вас нет активной подписки MedScribe. Доступ заблокирован.")
-
-    if not file.content_type or not file.content_type.startswith(("audio/", "video/")):
-        raise HTTPException(status_code=415, detail="Unsupported Media Type")
-
-    token_record = await db.execute(select(Token).where(Token.token == x_upload_token))
-    token_obj = token_record.scalar_one_or_none()
-    
-    if not token_obj:
-        raise HTTPException(status_code=403, detail="Token invalid or expired")
-    
-    await db.delete(token_obj)
-    await db.commit()
-
-    if not patient_consent:
-        raise HTTPException(status_code=400, detail="Для обработки аудио необходимо согласие пациента.")
-
     validate_instruction(user_instruction)
-
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as temp_wav:
-        shutil.copyfileobj(file.file, temp_wav)
-        temp_path = temp_wav.name
-
-    if os.path.getsize(temp_path) / (1024 * 1024) > MAX_FILE_SIZE_MB:
-        os.unlink(temp_path)
-        raise HTTPException(status_code=413, detail="File too large")
-
-    job_id = str(uuid.uuid4())
-    db.add(Job(job_id=job_id, user_id=current_user.id, status="processing_upload"))
-    await db.commit()
-    await create_audit_log(db, request, str(current_user.id), "audio_upload_started", job_id=job_id)
-    await create_audit_log(db, request, str(current_user.id), "patient_consent_confirmed", job_id=job_id)
-    
-    asyncio.create_task(process_job(job_id, temp_path, user_instruction, current_user.id))
-    return {"status": "queued", "job_id": job_id}
+    return await accept_upload(
+        request, file, user_instruction, patient_consent, x_upload_token,
+        x_request_id, current_user, db, process_job,
+    )
 
 @app.get("/status/{job_id}")
 @limiter.limit("60/minute")

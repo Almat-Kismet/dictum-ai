@@ -1,0 +1,360 @@
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+const result =
+  "Жалобы\nТестовая консультация.\n\nРекомендации\nТребуется проверка врачом.";
+async function start(page: Page, waitForAudio = false) {
+  await page.goto("/");
+  await page.getByRole("checkbox", { name: /Я получил/ }).check();
+  await page
+    .getByRole("button", { name: "Начать запись", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Приём идёт", exact: true }),
+  ).toBeVisible();
+  if (waitForAudio)
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as { audioBytes: number }).audioBytes,
+        ),
+      )
+      .toBeGreaterThan(0);
+}
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    const browserRecorder = window.MediaRecorder;
+    const state = window as unknown as { audioBytes: number };
+    state.audioBytes = 0;
+    window.MediaRecorder = class extends browserRecorder {
+      constructor(stream: MediaStream, options?: MediaRecorderOptions) {
+        super(stream, options);
+        this.addEventListener("dataavailable", (event) => {
+          state.audioBytes += event.data.size;
+        });
+      }
+    };
+  });
+  await page.route("**/api/auth/me", (route) =>
+    route.fulfill({
+      json: { user_id: "doctor", is_temporary_password: false },
+    }),
+  );
+  await page.route("**/api/auth/token", (route) =>
+    route.fulfill({ json: { token: "upload-token" } }),
+  );
+  await page.route("**/api/audit/event", (route) =>
+    route.fulfill({ json: { status: "logged" } }),
+  );
+  await page.route("**/api/jobs/history", (route) =>
+    route.fulfill({ json: [] }),
+  );
+});
+
+test("consent gates real capture; pause stops time; navigation preserves recording; delete resets consent", async ({
+  page,
+}) => {
+  const audits: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/audit/event"))
+      audits.push(request.postDataJSON().action);
+  });
+  await page.clock.install();
+  await page.goto("/");
+  const button = page.getByRole("button", {
+    name: "Начать запись",
+    exact: true,
+  });
+  await expect(button).toBeDisabled();
+  await page.getByRole("checkbox", { name: /Я получил/ }).check();
+  await button.click();
+  await expect(
+    page.getByRole("button", { name: "Пауза", exact: true }),
+  ).toBeVisible();
+  await page.clock.fastForward(5000);
+  await expect(page.getByRole("timer")).toContainText("00:05");
+  await page.getByRole("button", { name: "Пауза", exact: true }).click();
+  await page.clock.fastForward(60000);
+  await expect(page.getByRole("timer")).toContainText("00:05");
+  await page
+    .getByRole("navigation")
+    .getByRole("link", { name: "История", exact: true })
+    .click();
+  await expect(
+    page.getByRole("link", { name: /Консультация продолжается/ }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: /Консультация продолжается/ }).click();
+  await expect(page.getByRole("timer")).toContainText("00:05");
+  await page.getByRole("button", { name: "Продолжить", exact: true }).click();
+  await page.clock.fastForward(3000);
+  await expect(page.getByRole("timer")).toContainText("00:08");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Удалить", exact: true }).click();
+  await expect(button).toBeDisabled();
+  await expect(
+    page.getByRole("checkbox", { name: /Я получил/ }),
+  ).not.toBeChecked();
+  await expect
+    .poll(() => audits)
+    .toEqual(["audio_paused", "audio_deleted_before_upload"]);
+});
+
+test("timer changes at 50 and 55 minutes and pauses automatically at one hour", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await start(page);
+  await page.clock.fastForward(3_000_000);
+  await expect(page.getByRole("timer")).toHaveClass(/timer-warning/);
+  await page.clock.fastForward(300_000);
+  await expect(page.getByRole("timer")).toHaveClass(/timer-danger/);
+  await page.clock.fastForward(300_000);
+  await expect(page.getByRole("timer")).toContainText("60:00");
+  await expect(
+    page.getByRole("button", { name: "Продолжить", exact: true }),
+  ).toBeDisabled();
+});
+
+test("records real browser audio, uploads correct MIME and consent, processes, opens own report", async ({
+  page,
+}, testInfo) => {
+  let requestId = "";
+  await page.route("**/api/upload", async (route) => {
+    const request = route.request();
+    requestId = request.headers()["x-request-id"];
+    expect(requestId).toBeTruthy();
+    const body = request.postDataBuffer()!.toString();
+    expect(body).toContain('filename="consultation.webm"');
+    expect(body).toContain("Content-Type: audio/webm");
+    expect(body).toContain('name="patient_consent"\r\n\r\ntrue');
+    expect(body).toContain("Составь консультативный лист");
+    await route.fulfill({ json: { status: "queued", job_id: "own-job" } });
+  });
+  let calls = 0;
+  await page.route("**/api/status/own-job", (route) =>
+    route.fulfill({
+      json:
+        ++calls <= 2
+          ? { status: "processing_transcription", result_text: null }
+          : { status: "done", result_text: result },
+    }),
+  );
+  await start(page, true);
+  await page.screenshot({
+    path: testInfo.outputPath("recording.png"),
+    fullPage: true,
+  });
+  await page.getByRole("button", { name: "Отправить", exact: true }).click();
+  await expect(page.getByRole("progressbar")).toHaveAttribute(
+    "aria-valuenow",
+    "65",
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("processing.png"),
+    fullPage: true,
+  });
+  await expect(
+    page.getByRole("heading", { name: "Протокол готов", exact: true }),
+  ).toBeVisible({ timeout: 15_000 });
+  await page.screenshot({
+    path: testInfo.outputPath("done.png"),
+    fullPage: true,
+  });
+  await page.getByRole("link", { name: "Открыть протокол приёма" }).click();
+  await expect(page).toHaveURL("/history/own-job");
+  await expect(page.locator(".consultation-banner")).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Превью консультативного листа" }),
+  ).toContainText("Тестовая консультация.");
+  await page.reload();
+  await expect(
+    page.getByRole("region", { name: "Превью консультативного листа" }),
+  ).toContainText("Требуется проверка врачом.");
+  await page
+    .getByRole("navigation")
+    .getByRole("link", { name: "Запись", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Протокол готов", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Начать новую консультацию" }).click();
+  await expect(
+    page.getByRole("checkbox", { name: /Я получил/ }),
+  ).not.toBeChecked();
+});
+
+test("denied microphone access stays retryable without upload", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () =>
+      Promise.reject(new DOMException("Denied", "NotAllowedError"));
+  });
+  await page.goto("/");
+  await page.getByRole("checkbox", { name: /Я получил/ }).check();
+  await page
+    .getByRole("button", { name: "Начать запись", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Разрешите доступ к микрофону",
+  );
+  await expect(
+    page.getByRole("button", { name: "Начать запись", exact: true }),
+  ).toBeEnabled();
+});
+
+test("network failure preserves audio across reload and retries with the same id", async ({
+  page,
+}) => {
+  let attempts = 0;
+  const ids: string[] = [];
+  await page.route("**/api/upload", (route) => {
+    ids.push(route.request().headers()["x-request-id"]);
+    if (++attempts === 1) return route.abort("internetdisconnected");
+    return route.fulfill({
+      json: { status: "queued", job_id: "restored-job" },
+    });
+  });
+  await page.route("**/api/status/restored-job", (route) =>
+    route.fulfill({ json: { status: "done", result_text: result } }),
+  );
+  await start(page, true);
+  await page.getByRole("button", { name: "Отправить", exact: true }).click();
+  await expect(
+    page.getByText("Ожидаем соединения", { exact: true }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Протокол готов", exact: true }),
+  ).toBeVisible();
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toBe(ids[1]);
+});
+
+test("expired subscription preserves the recording for a manual retry", async ({
+  page,
+}) => {
+  let blocked = true;
+  await page.route("**/api/auth/token", (route) =>
+    blocked
+      ? route.fulfill({ status: 402, json: { detail: "Expired" } })
+      : route.fulfill({ json: { token: "valid" } }),
+  );
+  await page.route("**/api/upload", (route) =>
+    route.fulfill({ json: { status: "queued", job_id: "retry-job" } }),
+  );
+  await page.route("**/api/status/retry-job", (route) =>
+    route.fulfill({ json: { status: "error", result_text: null } }),
+  );
+  await start(page, true);
+  await page.getByRole("button", { name: "Отправить", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Подписка неактивна");
+  blocked = false;
+  await page
+    .getByRole("button", { name: "Попробовать ещё раз", exact: true })
+    .click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Не удалось обработать аудиозапись",
+  );
+  await expect(
+    page.getByRole("link", { name: "Открыть протокол приёма" }),
+  ).toHaveCount(0);
+});
+
+test("unstructured report stays intact even when headings are hidden", async ({
+  page,
+}) => {
+  const text =
+    "Произвольный формат\nСтрока 2\n\n* Сгенерировано ИИ. Требуется проверка врачом.";
+  await page.route("**/api/status/plain", (route) =>
+    route.fulfill({ json: { status: "done", result_text: text } }),
+  );
+  await page.goto("/history/plain");
+  const preview = page.getByRole("region", {
+    name: "Превью консультативного листа",
+  });
+  await expect(preview).toContainText(text);
+  await page.getByRole("checkbox", { name: /С заголовками/ }).uncheck();
+  await expect(preview).toContainText(text);
+});
+
+test("reload resumes an accepted job without another upload; expired job allows a clean start", async ({
+  page,
+}) => {
+  let uploads = 0;
+  let expired = false;
+  await page.addInitScript(() =>
+    sessionStorage.setItem("dictum.job.doctor", "accepted-job"),
+  );
+  await page.route("**/api/upload", (route) => {
+    uploads++;
+    return route.abort();
+  });
+  await page.route("**/api/status/accepted-job", (route) =>
+    expired
+      ? route.fulfill({ status: 410, json: { detail: "Job expired" } })
+      : route.fulfill({
+          json: { status: "processing_llm", result_text: null },
+        }),
+  );
+  await page.goto("/");
+  await expect(page.getByRole("progressbar")).toHaveAttribute(
+    "aria-valuenow",
+    "85",
+  );
+  expired = true;
+  await expect(page.getByRole("alert")).toContainText("срок её хранения истёк");
+  await expect(
+    page.getByRole("button", { name: "Попробовать ещё раз", exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Начать новую консультацию" }).click();
+  await expect(
+    page.getByRole("button", { name: "Начать запись", exact: true }),
+  ).toBeDisabled();
+  expect(uploads).toBe(0);
+});
+
+test("expired and other-account backups are never uploaded", async ({
+  page,
+}) => {
+  let uploads = 0;
+  await page.route("**/api/upload", (route) => {
+    uploads++;
+    return route.abort();
+  });
+  await page.goto("/");
+  await expect(page.getByRole("checkbox", { name: /Я получил/ })).toBeEnabled();
+  await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("DictumRecordings", 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("pending", "readwrite");
+      const store = tx.objectStore("pending");
+      store.put({
+        userId: "doctor",
+        id: "expired",
+        blob: new Blob(["old"], { type: "audio/webm" }),
+        instruction: "",
+        timestamp: Date.now() - 660_000,
+      });
+      store.put({
+        userId: "another-doctor",
+        id: "other",
+        blob: new Blob(["other"], { type: "audio/webm" }),
+        instruction: "",
+        timestamp: Date.now(),
+      });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  });
+  await page.goto("/");
+  const consent = page.getByRole("checkbox", { name: /Я получил/ });
+  await expect(consent).toBeEnabled();
+  await expect(consent).not.toBeChecked();
+  expect(uploads).toBe(0);
+});

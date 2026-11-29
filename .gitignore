@@ -157,6 +157,16 @@ dmypy.json
 # pytype static type analyzer
 .pytype/
 
+# Web frontend
+node_modules/
+.pnpm-store/
+*.tsbuildinfo
+frontend/.env.local
+frontend/.local-venv/
+frontend/test-results/
+frontend/playwright-report/
+.ruff_cache/
+
 # Cython debug symbols
 cython_debug/
 
