@@ -29,16 +29,17 @@ export function formatReport(
   const text = sections
     .map(
       (section) =>
-        `${options.headings ? `${section.title}\n` : ""}${section.text}`,
+        `${options.headings && section.title ? `${section.title}\n` : ""}${section.text}`,
     )
     .join("\n\n");
   const html = sections
     .map((section) => {
-      const title = options.headings
-        ? options.bold
-          ? `<strong>${escapeHtml(section.title)}</strong><br>`
-          : `${escapeHtml(section.title)}<br>`
-        : "";
+      const title =
+        options.headings && section.title
+          ? options.bold
+            ? `<strong>${escapeHtml(section.title)}</strong><br>`
+            : `${escapeHtml(section.title)}<br>`
+          : "";
       return `<p>${title}${escapeHtml(section.text).replace(/\n/g, "<br>")}</p>`;
     })
     .join("");

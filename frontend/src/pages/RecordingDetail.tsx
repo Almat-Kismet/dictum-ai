@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { useParams } from "react-router-dom";
 import { Icon } from "../components/Icon";
-import { useDemo } from "../workspace/DemoContext";
+import { useJobs } from "../recording/useJobs";
+import { FormError } from "../components/Fields";
 import type { Recording } from "../workspace/demo";
 import { formatDate } from "../workspace/demo";
-import { DemoNote, EmptyState, PageHeading } from "../workspace/components";
+import { EmptyState, PageHeading } from "../workspace/components";
 import { CopyButton } from "../workspace/CopyButton";
 import { defaultOutputOptions } from "../workspace/report";
 
@@ -28,7 +29,7 @@ function ReportView({ recording }: { recording: Recording }) {
             {recording.sections.map((section) => (
               <div className="report-section" key={section.id}>
                 <div className="report-section-content">
-                  {options.headings && (
+                  {options.headings && section.title && (
                     <h2
                       className={
                         options.bold ? "section-title is-bold" : "section-title"
@@ -46,7 +47,7 @@ function ReportView({ recording }: { recording: Recording }) {
             ))}
           </div>
           <div className="report-paper-footer">
-            <span>Пример · {recording.sections.length} разделов</span>
+            <span>{recording.sections.length} разделов</span>
             <span>Dictum AI</span>
           </div>
         </section>
@@ -121,19 +122,31 @@ function ReportView({ recording }: { recording: Recording }) {
 
 export function RecordingDetail() {
   const { id } = useParams();
-  const { recordings } = useDemo();
+  const { recordings, loading, error, refresh } = useJobs(id);
   const recording = recordings.find((item) => item.id === id);
   return (
     <div className="page-content report-page">
       <PageHeading
-        title={recording?.title || "Запись не найдена"}
+        title={
+          recording?.title ||
+          (loading ? "Загружаем протокол" : "Запись не найдена")
+        }
         description={
           recording ? formatDate(recording.createdAt, true) : undefined
         }
         back="/history"
         backLabel="История записей"
       />
-      {!recording ? (
+      {error ? (
+        <>
+          <FormError message={error} />
+          <button className="button button-secondary" onClick={refresh}>
+            Попробовать ещё раз
+          </button>
+        </>
+      ) : loading ? (
+        <p role="status">Загружаем протокол…</p>
+      ) : !recording ? (
         <EmptyState
           title="Такой записи нет"
           description="Вернитесь в историю и выберите другую консультацию."
@@ -149,8 +162,8 @@ export function RecordingDetail() {
           }
           description={
             recording.status === "processing"
-              ? "Это пример состояния обработки. Посмотрите готовые листы в истории."
-              : "Это пример ошибки обработки. Можно вернуться в историю или начать новый приём."
+              ? "Запись обрабатывается. Страница обновится автоматически."
+              : "Можно вернуться в историю или начать новую консультацию."
           }
           to="/history"
           action="К истории"
@@ -158,9 +171,6 @@ export function RecordingDetail() {
       ) : (
         <ReportView key={recording.id} recording={recording} />
       )}
-      <DemoNote>
-        Вымышленный пример консультации. Данные аккаунта не используются.
-      </DemoNote>
     </div>
   );
 }

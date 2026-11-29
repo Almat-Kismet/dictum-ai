@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import type { ReportSection } from "./demo";
+import { recordingApi } from "../recording/api";
+import { useParams } from "react-router-dom";
 import { copyReport } from "./report";
 import type { OutputOptions } from "./report";
 
@@ -13,6 +15,7 @@ export function CopyButton({
   options: OutputOptions;
   all?: boolean;
 }) {
+  const { id } = useParams();
   const [state, setState] = useState<
     "idle" | "busy" | "copied" | "text" | "error"
   >("idle");
@@ -29,17 +32,19 @@ export function CopyButton({
         aria-label={
           all
             ? "Копировать все секции"
-            : `Копировать раздел «${sections[0].title}»`
+            : `Копировать раздел «${sections[0].title || "Протокол"}»`
         }
         onClick={() => {
           setState("busy");
           void copyReport(sections, options).then(
-            (format) =>
+            (format) => {
+              void recordingApi.audit("text_copied", id);
               setState(
                 format === "text" && options.headings && options.bold
                   ? "text"
                   : "copied",
-              ),
+              );
+            },
             () => setState("error"),
           );
         }}

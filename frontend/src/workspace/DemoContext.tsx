@@ -1,10 +1,9 @@
 import { createContext, useContext, useState } from "react";
 import type { ReactNode } from "react";
-import { demoRecordings, demoTemplates } from "./demo";
-import type { Recording, Template } from "./demo";
+import { demoTemplates } from "./demo";
+import type { Template } from "./demo";
 
 interface DemoState {
-  recordings: Recording[];
   templates: Template[];
   saveTemplate: (template: Template) => void;
 }
@@ -20,9 +19,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
     ]);
   };
   return (
-    <DemoContext.Provider
-      value={{ recordings: demoRecordings, templates, saveTemplate }}
-    >
+    <DemoContext.Provider value={{ templates, saveTemplate }}>
       {children}
     </DemoContext.Provider>
   );

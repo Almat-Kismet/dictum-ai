@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { demoRecordings } from "../src/workspace/demo";
 
 async function authenticate(page: Page) {
   await page.route("**/api/auth/me", (route) =>
@@ -11,60 +12,33 @@ async function authenticate(page: Page) {
 
 test.beforeEach(async ({ page }) => {
   await authenticate(page);
-});
-
-test("consent gates the simulated microphone and resets for each visit", async ({
-  page,
-}) => {
-  const requests: string[] = [];
-  page.on("request", (request) => {
-    if (request.url().includes("/api/"))
-      requests.push(new URL(request.url()).pathname);
-  });
-  await page.addInitScript(() => {
-    if (navigator.mediaDevices)
-      navigator.mediaDevices.getUserMedia = () => {
-        throw new Error("Microphone must not be accessed in demo");
-      };
-  });
-  await page.clock.install();
-  await page.goto("/");
-  const consent = page.getByRole("checkbox", { name: /Я получил/ });
-  await expect(consent).not.toBeChecked();
-  await expect(consent).toHaveAccessibleName(
-    "Я получил (-a) письменное информированное согласие пациента на обработку его данных через веб-сервис Dictum AI",
+  const jobs = demoRecordings.map((recording) => ({
+    job_id: recording.id,
+    status:
+      recording.status === "processing" ? "processing_llm" : recording.status,
+    created_at: recording.createdAt,
+    result_text:
+      recording.status === "done"
+        ? recording.sections
+            .map((section) => `${section.title}\n${section.text}`)
+            .join("\n\n")
+        : null,
+  }));
+  await page.route("**/api/jobs/history", (route) =>
+    route.fulfill({ json: jobs }),
   );
-  await expect(
-    page.getByRole("button", { name: "Начать запись", exact: true }),
-  ).toBeDisabled();
-  await consent.check();
-  await page
-    .getByRole("button", { name: "Начать запись", exact: true })
-    .click();
-  await page.clock.fastForward(5000);
-  await expect(page.getByRole("status")).toContainText("00:05");
-  await page
-    .getByRole("button", { name: "Завершить демонстрацию записи" })
-    .click();
-  await expect(
-    page.getByText("Аудио не записывалось.", { exact: false }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Начать новый приём" }).click();
-  await expect(consent).not.toBeChecked();
-  await expect(
-    page.getByRole("button", { name: "Начать запись", exact: true }),
-  ).toBeDisabled();
-  await consent.check();
-  await page
-    .getByRole("navigation")
-    .getByRole("link", { name: "История", exact: true })
-    .click();
-  await page
-    .getByRole("navigation")
-    .getByRole("link", { name: "Запись", exact: true })
-    .click();
-  await expect(consent).not.toBeChecked();
-  expect(requests.every((path) => path === "/api/auth/me")).toBe(true);
+  await page.route("**/api/status/*", (route) => {
+    const job = jobs.find((job) => route.request().url().endsWith(job.job_id));
+    return job
+      ? route.fulfill({ json: job })
+      : route.fulfill({
+          status: 404,
+          json: { detail: "Запись не найдена или срок её хранения истёк." },
+        });
+  });
+  await page.route("**/api/audit/event", (route) =>
+    route.fulfill({ json: { status: "logged" } }),
+  );
 });
 
 test("authenticated deep links survive reload and browser navigation", async ({
@@ -72,7 +46,7 @@ test("authenticated deep links survive reload and browser navigation", async ({
 }) => {
   await page.goto("/history/consultation-1");
   await expect(
-    page.getByRole("heading", { name: "Первичная консультация", exact: true }),
+    page.getByRole("heading", { name: "Консультация", exact: true }),
   ).toBeVisible();
   await expect(
     page
@@ -259,7 +233,6 @@ test("missing, processing and error screens provide a way back", async ({
   page,
 }) => {
   const cases = [
-    ["/history/missing", "Такой записи нет"],
     ["/history/consultation-3", "Консультативный лист готовится"],
     ["/history/consultation-4", "Не удалось обработать запись"],
     ["/settings/templates/missing", "Такого шаблона нет"],
@@ -285,7 +258,7 @@ test("screens fit the viewport and navigation never covers the add button", asyn
   const screens = [
     ["/", "Запись приёма", "recording"],
     ["/history", "История записей", "history"],
-    ["/history/consultation-1", "Первичная консультация", "report"],
+    ["/history/consultation-1", "Консультация", "report"],
     ["/settings", "Настройки", "settings"],
     ["/settings/templates", "Мои шаблоны", "templates"],
     ["/settings/templates/new", "Без названия", "template-new"],

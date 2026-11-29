@@ -18,6 +18,7 @@ import { Settings } from "../pages/Settings";
 import { Templates } from "../pages/Templates";
 import { TemplateEditor } from "../pages/TemplateEditor";
 import { DemoProvider } from "./DemoContext";
+import { RecordingProvider, useRecording } from "../recording/RecordingContext";
 import { EmptyState, PageHeading } from "./components";
 import "./workspace.css";
 
@@ -29,6 +30,14 @@ const navigation: { to: string; title: string; icon: IconName }[] = [
 
 function WorkspaceLayout({ onLogout }: { onLogout: () => Promise<void> }) {
   const { busy, error, run } = useAction();
+  const recording = useRecording();
+  const active = [
+    "requesting",
+    "recording",
+    "paused",
+    "stopping",
+    "uploading",
+  ].includes(recording.phase);
   const { pathname } = useLocation();
   const main = useRef<HTMLElement>(null);
   const previousPath = useRef(pathname);
@@ -49,14 +58,25 @@ function WorkspaceLayout({ onLogout }: { onLogout: () => Promise<void> }) {
           <Brand />
         </Link>
         <div className="workspace-header-actions">
-          <span className="demo-badge">
-            <span />
-            Демо
-          </span>
+          {import.meta.env.VITE_DEMO_MODE === "true" && (
+            <span className="demo-badge">
+              <span />
+              Демо
+            </span>
+          )}
           <button
             className="logout-button"
             disabled={busy}
-            onClick={() => void run(onLogout)}
+            onClick={() => {
+              if (
+                active &&
+                !window.confirm(
+                  "Выйти из аккаунта? Незавершённая запись будет остановлена. Неотправленное аудио сохранится только при наличии резервной копии.",
+                )
+              )
+                return;
+              void run(onLogout);
+            }}
           >
             <Icon name="logout" />
             {busy ? "Выходим…" : "Выйти"}
@@ -94,43 +114,65 @@ function WorkspaceLayout({ onLogout }: { onLogout: () => Promise<void> }) {
         tabIndex={-1}
       >
         <FormError message={error} />
+        {pathname !== "/" &&
+          (active ||
+            recording.phase === "processing" ||
+            recording.phase === "done") && (
+            <Link className="consultation-banner" to="/">
+              <Icon name="mic" />
+              {recording.phase === "done"
+                ? "Протокол готов — открыть консультацию"
+                : recording.phase === "processing"
+                  ? "Консультация обрабатывается"
+                  : "Консультация продолжается — вернуться к записи"}
+              <Icon name="arrow" />
+            </Link>
+          )}
         <Outlet />
       </main>
     </div>
   );
 }
 
-export function Workspace({ onLogout }: { onLogout: () => Promise<void> }) {
+export function Workspace({
+  onLogout,
+  userId,
+}: {
+  onLogout: () => Promise<void>;
+  userId: string;
+}) {
   return (
     <DemoProvider>
-      <Routes>
-        <Route element={<WorkspaceLayout onLogout={onLogout} />}>
-          <Route index element={<Home />} />
-          <Route path="history" element={<History />} />
-          <Route path="history/:id" element={<RecordingDetail />} />
-          <Route path="settings" element={<Settings />} />
-          <Route path="settings/templates" element={<Templates />} />
-          <Route
-            path="settings/templates/new"
-            element={<TemplateEditor key="new" />}
-          />
-          <Route path="settings/templates/:id" element={<TemplateEditor />} />
-          <Route
-            path="*"
-            element={
-              <div className="page-content">
-                <PageHeading title="Страница не найдена" />
-                <EmptyState
-                  title="Такой страницы нет"
-                  description="Проверьте адрес или вернитесь к записи приёма."
-                  to="/"
-                  action="На главную"
-                />
-              </div>
-            }
-          />
-        </Route>
-      </Routes>
+      <RecordingProvider userId={userId}>
+        <Routes>
+          <Route element={<WorkspaceLayout onLogout={onLogout} />}>
+            <Route index element={<Home />} />
+            <Route path="history" element={<History />} />
+            <Route path="history/:id" element={<RecordingDetail />} />
+            <Route path="settings" element={<Settings />} />
+            <Route path="settings/templates" element={<Templates />} />
+            <Route
+              path="settings/templates/new"
+              element={<TemplateEditor key="new" />}
+            />
+            <Route path="settings/templates/:id" element={<TemplateEditor />} />
+            <Route
+              path="*"
+              element={
+                <div className="page-content">
+                  <PageHeading title="Страница не найдена" />
+                  <EmptyState
+                    title="Такой страницы нет"
+                    description="Проверьте адрес или вернитесь к записи приёма."
+                    to="/"
+                    action="На главную"
+                  />
+                </div>
+              }
+            />
+          </Route>
+        </Routes>
+      </RecordingProvider>
     </DemoProvider>
   );
 }

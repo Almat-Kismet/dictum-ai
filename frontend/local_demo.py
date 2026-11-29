@@ -69,11 +69,20 @@ def serve(port: int, origin: str) -> None:
     sys.path.insert(0, str(ROOT))
     from contextlib import asynccontextmanager
 
+    import asyncio
+    import uuid
+    from datetime import datetime, timedelta
+    from typing import Optional
+
     import uvicorn
-    from fastapi import FastAPI
+    from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+    from sqlalchemy import select, update
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     import auth
-    from database import AsyncSessionLocal, AuthCode, Base, User, engine
+    from database import AsyncSessionLocal, AuthCode, Base, Job, Token, User, engine, get_db
+    from audit import audit_router
+    from uploads import accept_upload
 
     AuthCode.__table__.dialect_options["sqlite"]["autoincrement"] = True
 
@@ -96,6 +105,7 @@ def serve(port: int, origin: str) -> None:
                     full_name="Тестовый врач",
                     hashed_password=auth.get_password_hash(PASSWORD),
                     is_temporary_password=True,
+                    subscription_expires_at=datetime.utcnow() + timedelta(days=1),
                 )
             )
             await db.commit()
@@ -104,6 +114,52 @@ def serve(port: int, origin: str) -> None:
 
     app = FastAPI(lifespan=lifespan)
     app.include_router(auth.auth_router)
+    app.include_router(audit_router)
+    results: dict[str, str] = {}
+
+    async def demo_worker(job_id: str, path: str, instruction: str, user_id: str) -> None:
+        # Audio is discarded locally. No AI provider receives demo recordings.
+        try:
+            Path(path).unlink(missing_ok=True)
+            for status in ("processing_validation", "processing_compression", "processing_transcription", "processing_llm", "done"):
+                await asyncio.sleep(1)
+                if status == "done":
+                    results[job_id] = "Жалобы\nДемонстрационный протокол. Распознавание аудио не выполнялось.\n\nРекомендации\nВ рабочем режиме здесь будет результат обработки консультации.\n\n* Сгенерировано ИИ. Требуется проверка врачом."
+                async with AsyncSessionLocal() as db:
+                    await db.execute(update(Job).where(Job.job_id == job_id).values(status=status))
+                    await db.commit()
+        finally:
+            Path(path).unlink(missing_ok=True)
+
+    @app.get("/auth/token")
+    async def token(user: User = Depends(auth.get_current_user), db: AsyncSession = Depends(get_db)):
+        value = str(uuid.uuid4())
+        db.add(Token(token=value))
+        await db.commit()
+        return {"token": value}
+
+    @app.post("/upload")
+    async def upload(request: Request, file: UploadFile = File(...), user_instruction: str = Form(""),
+                     patient_consent: bool = Form(...), x_upload_token: str = Header(...),
+                     x_request_id: Optional[uuid.UUID] = Header(None),
+                     user: User = Depends(auth.get_current_user), db: AsyncSession = Depends(get_db)):
+        if len(user_instruction) > 15000:
+            raise HTTPException(400, "Instruction too long")
+        return await accept_upload(request, file, user_instruction, patient_consent,
+                                   x_upload_token, x_request_id, user, db, demo_worker)
+
+    @app.get("/jobs/history")
+    async def history(user: User = Depends(auth.get_current_user), db: AsyncSession = Depends(get_db)):
+        jobs = (await db.scalars(select(Job).where(Job.user_id == user.id).order_by(Job.created_at.desc()))).all()
+        return [{"job_id": job.job_id, "status": job.status, "created_at": job.created_at.isoformat() + "Z",
+                 "result_text": results.get(job.job_id)} for job in jobs]
+
+    @app.get("/status/{job_id}")
+    async def status(job_id: str, user: User = Depends(auth.get_current_user), db: AsyncSession = Depends(get_db)):
+        job = await db.get(Job, job_id)
+        if not job or job.user_id != user.id:
+            raise HTTPException(404, "Job not found")
+        return {"status": job.status, "result_text": results.get(job_id)}
 
     @app.get("/health")
     async def health():
@@ -195,6 +251,7 @@ def launch() -> None:
         {
             "API_PROXY_TARGET": f"http://127.0.0.1:{api_port}",
             "VITE_API_URL": "/api",
+            "VITE_DEMO_MODE": "true",
             "VITE_TERMS_URL": "",
             "VITE_PRIVACY_URL": "",
         }

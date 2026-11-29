@@ -1388,3 +1388,274 @@
     max-width: none;
   }
 }
+
+/* Live consultation */
+.consultation-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  margin-bottom: 24px;
+  border: 1px solid #bdd2c3;
+  border-radius: 12px;
+  background: var(--color-tint);
+  color: var(--color-accent);
+  font-size: 13px;
+}
+.consultation-banner svg:last-child {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.consultation-timer {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 34px;
+  font-size: clamp(42px, 8vw, 64px);
+  letter-spacing: -2px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text);
+}
+.consultation-timer .recording-dot {
+  width: 10px;
+  height: 10px;
+  animation: recording-blink 1.8s ease-in-out infinite;
+}
+.consultation-timer .dot-paused {
+  background: #879589;
+  animation: none;
+}
+.timer-warning {
+  color: #a26c05;
+}
+.timer-danger {
+  color: #b44135;
+}
+.audio-waveform {
+  display: block;
+  width: min(100%, 660px);
+  height: clamp(120px, 20vw, 220px);
+  margin: 12px 0 20px;
+}
+.recorder-controls {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.button-delete {
+  color: #a44639;
+  background: transparent;
+  border: 1px solid #e7cfc7;
+}
+.button-delete:hover {
+  background: #f7eae4;
+}
+.recorder-template {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 20px;
+  color: var(--color-muted);
+  font-size: 12px;
+  text-align: left;
+  max-width: 100%;
+}
+.recorder-template select {
+  min-width: 0;
+  max-width: 260px;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface, #fff);
+  color: var(--color-text);
+  font: inherit;
+}
+.recorder-message {
+  max-width: 520px;
+  margin: 24px 0 0;
+  padding: 14px 18px;
+  border: 1px solid #d8d7bb;
+  border-radius: 12px;
+  color: #76632f;
+  background: #f6f3e6;
+  line-height: 1.7;
+  font-size: 13px;
+}
+.recorder-error {
+  background: #f9ece7;
+  color: #9c4035;
+  border-color: #e9cec5;
+}
+.recorder-finish-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  max-width: 100%;
+  margin-top: 28px;
+}
+.processing-progress {
+  width: min(100%, 460px);
+}
+.progress-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+  text-align: left;
+  margin-bottom: 14px;
+  color: var(--color-muted);
+}
+.progress-caption strong {
+  font-variant-numeric: tabular-nums;
+  color: var(--color-accent);
+}
+.progress-track {
+  height: 8px;
+  background: #dfe7dc;
+  border-radius: 20px;
+  overflow: hidden;
+}
+.progress-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--gradient-accent);
+  transition: width 0.6s ease;
+}
+.thinking-animation {
+  width: 230px;
+  height: 230px;
+  position: relative;
+  display: grid;
+  place-items: center;
+  margin: 28px 0;
+}
+.thinking-animation > span {
+  position: absolute;
+  inset: 22px;
+  border: 1px solid #7eaa9470;
+  border-radius: 42% 58% 64% 36% / 48% 40% 60% 52%;
+  background: #71ac8d10;
+  animation: thinking-turn 9s linear infinite;
+}
+.thinking-animation > span:nth-child(2) {
+  inset: 8px;
+  animation-direction: reverse;
+  animation-duration: 13s;
+}
+.thinking-animation > span:nth-child(3) {
+  inset: 38px;
+  animation-duration: 7s;
+}
+.thinking-animation > svg {
+  width: 58px;
+  height: 58px;
+  color: var(--color-accent);
+  animation: thinking-breathe 2.4s ease-in-out infinite;
+}
+.success-animation {
+  width: 160px;
+  height: 160px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--color-tint);
+  border: 1px solid #bad4bd;
+  box-shadow: 0 0 0 20px #e3ebdd70;
+  margin: 48px 0 24px;
+  animation: success-appear 0.6s ease both;
+}
+.success-animation svg {
+  width: 70px;
+  height: 70px;
+  color: var(--color-accent);
+  stroke-dasharray: 30;
+  stroke-dashoffset: 30;
+  animation: success-check 0.6s 0.2s ease forwards;
+}
+.duration-warning {
+  font-size: 12px;
+  margin: 0 0 20px;
+  line-height: 1.6;
+}
+@keyframes recording-blink {
+  50% {
+    opacity: 0.35;
+  }
+}
+@keyframes thinking-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes thinking-breathe {
+  50% {
+    transform: scale(0.88);
+    opacity: 0.6;
+  }
+}
+@keyframes success-appear {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes success-check {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@media (max-width: 600px) {
+  .recorder-controls {
+    gap: 8px;
+    width: 100%;
+  }
+  .recorder-controls .button {
+    padding: 12px;
+    font-size: 12px;
+    min-width: 0;
+  }
+  .recorder-controls .button svg {
+    width: 18px;
+  }
+  .recorder-template {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+  }
+  .recorder-template select {
+    max-width: 100%;
+  }
+  .recorder-finish-actions .button {
+    padding-inline: 14px;
+    font-size: 12px;
+  }
+  .thinking-animation {
+    width: 190px;
+    height: 190px;
+    margin: 20px 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thinking-animation > span,
+  .thinking-animation > svg,
+  .success-animation,
+  .success-animation svg,
+  .consultation-timer .recording-dot {
+    animation: none;
+  }
+  .success-animation svg {
+    stroke-dashoffset: 0;
+  }
+  .progress-track > span {
+    transition: none;
+  }
+}

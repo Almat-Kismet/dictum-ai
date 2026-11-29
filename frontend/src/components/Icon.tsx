@@ -19,8 +19,24 @@ export type IconName =
   | "copy"
   | "external"
   | "stop"
-  | "calendar";
+  | "calendar"
+  | "pause"
+  | "play"
+  | "send"
+  | "trash";
 const paths: Record<IconName, React.ReactNode> = {
+  pause: (
+    <>
+      <path d="M8 5v14M16 5v14" />
+    </>
+  ),
+  play: <path d="m8 4 12 8-12 8Z" />,
+  send: <path d="m3 3 19 9-19 9 4-9Zm4 9h15" />,
+  trash: (
+    <>
+      <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+    </>
+  ),
   mic: (
     <>
       <rect x="9" y="2" width="6" height="13" rx="3" />

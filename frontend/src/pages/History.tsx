@@ -1,7 +1,8 @@
 import { Link } from "react-router-dom";
 import { Icon } from "../components/Icon";
-import { useDemo } from "../workspace/DemoContext";
-import { DemoNote, EmptyState, PageHeading } from "../workspace/components";
+import { useJobs } from "../recording/useJobs";
+import { FormError } from "../components/Fields";
+import { EmptyState, PageHeading } from "../workspace/components";
 import { formatDate } from "../workspace/demo";
 
 const statuses = {
@@ -11,14 +12,23 @@ const statuses = {
 } as const;
 
 export function History() {
-  const { recordings } = useDemo();
+  const { recordings, loading, error, refresh } = useJobs();
   return (
     <div className="page-content">
       <PageHeading
         title="История записей"
-        description="Консультации и готовые консультативные листы."
+        description="Консультации и протоколы за последние 12 часов."
       />
-      {recordings.length ? (
+      {error ? (
+        <>
+          <FormError message={error} />
+          <button className="button button-secondary" onClick={refresh}>
+            Попробовать ещё раз
+          </button>
+        </>
+      ) : loading ? (
+        <p role="status">Загружаем историю…</p>
+      ) : recordings.length ? (
         <section className="recordings-list" aria-label="Записи консультаций">
           {recordings.map((recording) => (
             <Link
@@ -51,9 +61,6 @@ export function History() {
           action="Начать запись"
         />
       )}
-      <DemoNote>
-        Показаны примеры записей. История аккаунта пока не подключена.
-      </DemoNote>
     </div>
   );
 }

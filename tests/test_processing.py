@@ -1,0 +1,75 @@
+"""Processing failures must not report success or erase an already saved report."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from cryptography.fernet import Fernet
+
+os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
+os.environ.setdefault("JWT_SECRET", "test-only-secret-never-use-in-production-123456789")
+# Importing the ASGI app initializes clients, but these tests never call them.
+with patch.dict(os.environ, {"ENCRYPTION_KEY": Fernet.generate_key().decode(),
+                            "DEEPINFRA_API_KEY": "test-only", "GROQ_API_KEY": "test-only",
+                            "FRONTEND_URL": "http://localhost"}):
+    import main
+
+
+class ProcessingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_overlong_audio_is_rejected_before_transcription_and_cleaned_up(self):
+        with tempfile.NamedTemporaryFile(delete=False) as file:
+            file.write(b"test-only")
+            path = file.name
+        status = AsyncMock()
+        transcribe = AsyncMock()
+        try:
+            with patch.object(main, "update_job_status", status), \
+                 patch.object(main, "compress_audio", AsyncMock(return_value=path)), \
+                 patch.object(main, "audio_duration", AsyncMock(return_value=3602)), \
+                 patch.object(main, "transcribe_with_retry", transcribe), \
+                 patch.object(main, "AsyncSessionLocal") as sessions, \
+                 patch.object(main, "send_error_email", AsyncMock()):
+                sessions.return_value.__aenter__.return_value.add = MagicMock()
+                sessions.return_value.__aenter__.return_value.commit = AsyncMock()
+                await main.process_job("job", path, "prompt", "doctor")
+            transcribe.assert_not_awaited()
+            self.assertEqual(status.call_args.args, ("job", "error"))
+            self.assertFalse(Path(path).exists())
+        finally:
+            Path(path).unlink(missing_ok=True)
+
+    async def test_logging_failure_does_not_erase_saved_result(self):
+        with tempfile.NamedTemporaryFile(delete=False) as file:
+            file.write(b"test-only")
+            path = file.name
+        status = AsyncMock()
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Test report"))])
+        try:
+            with patch.object(main, "update_job_status", status), \
+                 patch.object(main, "compress_audio", AsyncMock(return_value=path)), \
+                 patch.object(main, "audio_duration", AsyncMock(return_value=10)), \
+                 patch.object(main, "transcribe_with_retry", AsyncMock(return_value=(SimpleNamespace(text="Test"), "test"))), \
+                 patch.object(main.openai_client.chat.completions, "create", AsyncMock(return_value=response)), \
+                 patch.object(main, "AsyncSessionLocal") as sessions, \
+                 patch.object(main, "send_error_email", AsyncMock()):
+                sessions.return_value.__aenter__.return_value.add = MagicMock()
+                sessions.return_value.__aenter__.return_value.commit = AsyncMock(side_effect=RuntimeError("test log failure"))
+                await main.process_job("job", path, "prompt", "doctor")
+            self.assertEqual(status.call_args.args[1], "done")
+            self.assertIn("Test report", status.call_args.args[2])
+            self.assertIn("Требуется проверка врачом", status.call_args.args[2])
+            self.assertFalse(Path(path).exists())
+        finally:
+            Path(path).unlink(missing_ok=True)
+
+    async def test_result_persistence_error_is_propagated(self):
+        with patch.object(main, "AsyncSessionLocal") as sessions:
+            db = sessions.return_value.__aenter__.return_value
+            db.execute = AsyncMock()
+            db.commit = AsyncMock(side_effect=RuntimeError("test database failure"))
+            db.rollback = AsyncMock()
+            with self.assertRaises(RuntimeError):
+                await main.update_job_status("job", "done", "Test report")
+            db.rollback.assert_awaited_once()

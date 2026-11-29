@@ -28,9 +28,12 @@ export type VerifyResult =
   | { status: "session_limit_exceeded"; active_sessions: ActiveSession[] }
   | { access_token: string; is_temporary_password: boolean };
 
-const baseUrl = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
+export const baseUrl = (import.meta.env.VITE_API_URL || "/api").replace(
+  /\/$/,
+  "",
+);
 
-async function request<T>(
+export async function request<T>(
   path: string,
   init: RequestInit = {},
   validate?: (data: Record<string, unknown>) => boolean,
@@ -41,7 +44,9 @@ async function request<T>(
       ...init,
       credentials: "include",
       cache: "no-store",
-      signal: AbortSignal.timeout(30_000),
+      signal: init.signal
+        ? AbortSignal.any([init.signal, AbortSignal.timeout(120_000)])
+        : AbortSignal.timeout(30_000),
     });
   } catch {
     throw new ApiError(

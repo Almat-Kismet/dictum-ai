@@ -35,7 +35,13 @@ export function App() {
     goToLogin();
   };
   if (state.kind === "authenticated")
-    return <Workspace key={state.user.user_id} onLogout={logout} />;
+    return (
+      <Workspace
+        key={state.user.user_id}
+        userId={state.user.user_id}
+        onLogout={logout}
+      />
+    );
   return (
     <AuthLayout>
       {state.kind === "loading" ? (
