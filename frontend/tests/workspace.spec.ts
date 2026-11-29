@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { demoRecordings } from "../src/workspace/demo";
-import { reportSections } from "../src/recording/useJobs";
+import { reportSections } from "../src/recording/reportSections";
 
 const jsonSections = [
   {
@@ -11,6 +11,104 @@ const jsonSections = [
   { title: "План наблюдения", content: "Повторный приём." },
 ];
 const warning = "* Сгенерировано ИИ. Требуется проверка врачом.";
+
+const legacySections = [
+  {
+    title: "Жалобы",
+    content: "Простуда длится в течение месяца, вялость, слабость, усталость.",
+  },
+  { title: "Анамнез", content: "Не указано." },
+  { title: "Объективный статус", content: "Не указано." },
+  { title: "Заключение", content: "Не указано." },
+  { title: "Рекомендации", content: "Не указано." },
+];
+const legacyWarning = `${warning}\n* Жасанды интеллектпен жасалған. Дәрігердің тексеруі қажет.`;
+const legacyReport =
+  legacySections
+    .map((section) => `${section.title}: ${section.content}`)
+    .join("\n") + `\n\n---\n${legacyWarning}`;
+
+test("inline legacy headings become independently copyable sections", async ({
+  page,
+}) => {
+  await page.route("**/api/status/legacy", (route) =>
+    route.fulfill({ json: { status: "done", result_text: legacyReport } }),
+  );
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (text: string) => {
+          (window as unknown as { copiedText: string }).copiedText = text;
+        },
+      },
+    });
+  });
+  await page.goto("/history/legacy");
+  const preview = page.getByRole("region", {
+    name: "Превью консультативного листа",
+  });
+  await expect(preview.getByRole("heading")).toHaveCount(5);
+  await expect(preview).toContainText(legacyWarning);
+  await page.getByRole("checkbox", { name: /По отдельности/ }).check();
+  const copied = () =>
+    page.evaluate(
+      () => (window as unknown as { copiedText: string }).copiedText,
+    );
+  for (const section of legacySections) {
+    await page
+      .getByRole("button", {
+        name: `Копировать раздел «${section.title}»`,
+        exact: true,
+      })
+      .click();
+    await expect.poll(copied).toBe(`${section.title}\n${section.content}`);
+  }
+  await page.getByRole("checkbox", { name: /С заголовками/ }).uncheck();
+  await expect(preview.getByRole("heading")).toHaveCount(0);
+  await page
+    .getByRole("button", {
+      name: "Копировать раздел «Рекомендации»",
+      exact: true,
+    })
+    .click();
+  await expect.poll(copied).toBe("Не указано.");
+  await page.getByRole("button", { name: "Копировать все секции" }).click();
+  await expect
+    .poll(copied)
+    .toBe(
+      legacySections.map((section) => section.content).join("\n\n") +
+        `\n\n${legacyWarning}`,
+    );
+});
+
+test("legacy parsing preserves multiline content, mixed heading styles and unknown prose", () => {
+  expect(
+    reportSections(
+      "Жалобы: Слабость.\r\nВторая строка: текст.\r\n\r\nАнамнез\r\nНе указано.",
+    ),
+  ).toEqual([
+    {
+      id: "section-0",
+      title: "Жалобы",
+      text: "Слабость.\nВторая строка: текст.",
+    },
+    { id: "section-1", title: "Анамнез", text: "Не указано." },
+  ]);
+  expect(
+    reportSections("Шағымдары: Әлсіздік.\nҚорытынды: Мәтін.").map(
+      ({ title, text }) => ({ title, text }),
+    ),
+  ).toEqual([
+    { title: "Шағымдары", text: "Әлсіздік." },
+    { title: "Қорытынды", text: "Мәтін." },
+  ]);
+  for (const text of [
+    "Врач записал: Жалобы: слабость.\nАнамнез: Не указано.",
+    "Вступление\nЖалобы: Слабость.\nАнамнез: Не указано.",
+    "Жалобы: Слабость.\nПроизвольный раздел: Текст.",
+  ])
+    expect(reportSections(text)).toEqual([{ id: "report", title: "", text }]);
+});
 
 for (const variant of ["json", "legacy-watermark", "fenced-json"]) {
   test(`structured report supports separate copy and hidden headings: ${variant}`, async ({
