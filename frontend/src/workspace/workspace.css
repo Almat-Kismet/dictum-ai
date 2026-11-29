@@ -280,10 +280,18 @@
   color: var(--color-accent);
 }
 /* Recorder */
-.recording-page {
-  min-height: calc(100svh - var(--header-height) - 88px);
+.workspace-main:has(.recording-page) {
+  --recording-nav-height: 0px;
   display: flex;
   flex-direction: column;
+  padding-top: 24px;
+  padding-bottom: calc(var(--recording-nav-height) + 24px);
+}
+.recording-page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
 }
 .recording-page > .page-heading {
   margin-bottom: 16px;
@@ -298,7 +306,7 @@
   flex-direction: column;
   align-items: center;
   margin: auto;
-  padding: 40px 0 12px;
+  padding: 0;
   width: 100%;
 }
 .eyebrow {
@@ -322,7 +330,7 @@
 .mic-orbit {
   width: 228px;
   height: 228px;
-  margin: 32px 0 18px;
+  margin: 0 0 18px;
   display: grid;
   place-items: center;
   border: 1px solid #dce6d9;
@@ -1076,16 +1084,11 @@
   .page-back {
     margin-bottom: 18px;
   }
-  .recording-page {
-    min-height: calc(
-      100svh - var(--header-height) - var(--bottom-nav-height) - 60px
-    );
+  .workspace-main:has(.recording-page) {
+    --recording-nav-height: var(--bottom-nav-height);
   }
   .recording-page > .page-heading h1 {
     font-size: 17px;
-  }
-  .recorder {
-    padding-top: 22px;
   }
   .recorder-intro h2 {
     font-size: 29px;
@@ -1097,7 +1100,7 @@
   .mic-orbit {
     width: 192px;
     height: 192px;
-    margin: 25px 0 12px;
+    margin: 0 0 12px;
   }
   .mic-button {
     width: 130px;
@@ -1340,20 +1343,8 @@
   }
 }
 @media (max-width: 760px) and (max-height: 760px) {
-  .workspace-main:has(.recording-page) {
-    padding-top: 18px;
-    padding-bottom: calc(var(--bottom-nav-height) + 20px);
-  }
-  .recording-page {
-    min-height: calc(
-      100svh - var(--header-height) - var(--bottom-nav-height) - 38px
-    );
-  }
   .recording-page > .page-heading {
     margin-bottom: 8px;
-  }
-  .recorder {
-    padding-top: 8px;
   }
   .recorder-intro .eyebrow,
   .recorder-intro.recorder-idle > p {
@@ -1366,7 +1357,7 @@
   .mic-orbit {
     width: 164px;
     height: 164px;
-    margin: 16px 0 8px;
+    margin: 0 0 8px;
   }
   .mic-button {
     width: 112px;
