@@ -102,7 +102,7 @@ test("login, 2FA with leading zeros, home, refresh and logout", async ({
   await login(page);
   await verify(page);
   await expect(
-    page.getByRole("heading", { name: "Ваше рабочее пространство" }),
+    page.getByRole("heading", { name: "Запись приёма" }),
   ).toBeVisible();
   await expect(page).toHaveURL("/");
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
@@ -113,7 +113,7 @@ test("login, 2FA with leading zeros, home, refresh and logout", async ({
   ).toBeNull();
   await page.reload();
   await expect(
-    page.getByRole("heading", { name: "Ваше рабочее пространство" }),
+    page.getByRole("heading", { name: "Запись приёма" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Выйти", exact: true }).click();
   await expect(
@@ -147,7 +147,7 @@ test("required password change survives refresh and cannot be bypassed with URL"
     .fill("Permanent2&");
   await page.getByRole("button", { name: "Сохранить и продолжить" }).click();
   await expect(
-    page.getByRole("heading", { name: "Ваше рабочее пространство" }),
+    page.getByRole("heading", { name: "Запись приёма" }),
   ).toBeVisible();
 });
 
@@ -167,7 +167,7 @@ test("selects a session to terminate after validating code", async ({
     .first()
     .click();
   await expect(
-    page.getByRole("heading", { name: "Ваше рабочее пространство" }),
+    page.getByRole("heading", { name: "Запись приёма" }),
   ).toBeVisible();
 });
 
@@ -187,7 +187,7 @@ test("wrong code stays on verification; challenge survives refresh", async ({
   );
   await verify(page);
   await expect(
-    page.getByRole("heading", { name: "Ваше рабочее пространство" }),
+    page.getByRole("heading", { name: "Запись приёма" }),
   ).toBeVisible();
 });
 
@@ -333,7 +333,7 @@ test("failed logout leaves a retryable error on the home page", async ({
     "Не удалось связаться с сервером",
   );
   await expect(
-    page.getByRole("heading", { name: "Ваше рабочее пространство" }),
+    page.getByRole("heading", { name: "Запись приёма" }),
   ).toBeVisible();
 });
 
@@ -345,7 +345,7 @@ test("unexpected successful response is rejected", async ({ page }) => {
     page.getByText("Сервер вернул некорректный ответ. Попробуйте позже."),
   ).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "Ваше рабочее пространство" }),
+    page.getByRole("heading", { name: "Запись приёма" }),
   ).toHaveCount(0);
 });
 

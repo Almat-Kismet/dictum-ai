@@ -6,7 +6,7 @@ import { Icon } from "./components/Icon";
 import { Login } from "./pages/Login";
 import { TwoFactor } from "./pages/TwoFactor";
 import { ChangePassword } from "./pages/ChangePassword";
-import { Home } from "./pages/Home";
+import { Workspace } from "./workspace/Workspace";
 
 export function App() {
   const { state, startChallenge, goToLogin, refresh, completeLogin, logout } =
@@ -16,22 +16,26 @@ export function App() {
   const location = useLocation();
   useEffect(() => {
     if (state.kind === "loading" || state.kind === "error") return;
+    if (state.kind === "authenticated") {
+      if (["/login", "/verify", "/change-password"].includes(location.pathname))
+        void navigate("/", { replace: true });
+      return;
+    }
     const path =
-      state.kind === "authenticated"
-        ? "/"
-        : state.kind === "password"
-          ? "/change-password"
-          : state.kind === "challenge"
-            ? "/verify"
-            : "/login";
+      state.kind === "password"
+        ? "/change-password"
+        : state.kind === "challenge"
+          ? "/verify"
+          : "/login";
     if (location.pathname !== path) void navigate(path, { replace: true });
-    document.title = `${state.kind === "authenticated" ? "Личный кабинет" : state.kind === "password" ? "Новый пароль" : state.kind === "challenge" ? "Подтверждение входа" : "Вход"} · Dictum AI`;
+    document.title = `${state.kind === "password" ? "Новый пароль" : state.kind === "challenge" ? "Подтверждение входа" : "Вход"} · Dictum AI`;
   }, [state.kind, location.pathname, navigate]);
   const expired = () => {
     setNotice("Сессия подтверждения истекла. Войдите заново.");
     goToLogin();
   };
-  if (state.kind === "authenticated") return <Home onLogout={logout} />;
+  if (state.kind === "authenticated")
+    return <Workspace key={state.user.user_id} onLogout={logout} />;
   return (
     <AuthLayout>
       {state.kind === "loading" ? (

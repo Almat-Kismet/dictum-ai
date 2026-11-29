@@ -10,8 +10,54 @@ export type IconName =
   | "device"
   | "logout"
   | "document"
-  | "shield";
+  | "shield"
+  | "mic"
+  | "history"
+  | "settings"
+  | "chevron"
+  | "plus"
+  | "copy"
+  | "external"
+  | "stop"
+  | "calendar";
 const paths: Record<IconName, React.ReactNode> = {
+  mic: (
+    <>
+      <rect x="9" y="2" width="6" height="13" rx="3" />
+      <path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-4 0h8" />
+    </>
+  ),
+  history: (
+    <>
+      <path d="M3 10a9 9 0 1 1 1 6M3 4v6h6m3-3v5l3 2" />
+    </>
+  ),
+  settings: (
+    <>
+      <path d="m9 3-1 3-3 1-2 3 2 2-1 3 2 3h3l2 3h3l1-3 3-1 2-3-2-2 1-3-2-3h-3l-2-3Z" />
+      <circle cx="12" cy="12" r="3" />
+    </>
+  ),
+  chevron: <path d="m9 5 7 7-7 7" />,
+  plus: <path d="M12 5v14M5 12h14" />,
+  copy: (
+    <>
+      <rect x="8" y="8" width="12" height="13" rx="2" />
+      <path d="M16 8V3H3v13h5" />
+    </>
+  ),
+  external: (
+    <>
+      <path d="M14 3h7v7m0-7L10 14m0-10H4v16h16v-6" />
+    </>
+  ),
+  stop: <rect x="6" y="6" width="12" height="12" rx="2" />,
+  calendar: (
+    <>
+      <rect x="3" y="5" width="18" height="16" rx="2" />
+      <path d="M7 2v6m10-6v6M3 11h18" />
+    </>
+  ),
   wave: <path d="M4 10v4m4-8v12m4-15v18m4-15v12m4-8v4" />,
   arrow: <path d="M5 12h14m-6-6 6 6-6 6" />,
   lock: (
