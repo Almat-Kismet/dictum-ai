@@ -442,8 +442,7 @@ CREATE OR REPLACE FUNCTION public.uuid_generate_v5(namespace uuid, name text)
 AS '$libdir/uuid-ossp', $function$uuid_generate_v5$function$
 ;
 
--- DROP FUNCTION publ
-ic.uuid_nil();
+-- DROP FUNCTION public.uuid_nil();
 
 CREATE OR REPLACE FUNCTION public.uuid_nil()
  RETURNS uuid
