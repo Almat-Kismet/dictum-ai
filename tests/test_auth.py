@@ -17,6 +17,7 @@ from sqlalchemy import select, text, update  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
 import auth  # noqa: E402
+from templates import templates_router  # noqa: E402
 from database import AuditLog, AuthCode, Base, LoginAttempt, User, UserSession, get_db  # noqa: E402
 
 PASSWORD = "Temporary1!"
@@ -55,6 +56,7 @@ class AuthTestCase(unittest.IsolatedAsyncioTestCase):
             await db.commit()
         app = FastAPI()
         app.include_router(auth.auth_router)
+        app.include_router(templates_router)
 
         async def db_override():
             async with self.sessions() as db:

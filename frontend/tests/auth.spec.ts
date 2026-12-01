@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { mockTemplates } from "./templates-api";
 
 async function mockApi(
   page: Page,
@@ -9,6 +10,7 @@ async function mockApi(
     sessions?: boolean;
   } = {},
 ) {
+  await mockTemplates(page);
   let authenticated = options.authenticated || false;
   let temporary = options.temporary || false;
   let verificationCount = 0;

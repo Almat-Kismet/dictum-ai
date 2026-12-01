@@ -1,17 +1,26 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { Icon } from "../components/Icon";
-import { useDemo } from "../workspace/DemoContext";
-import type { Template } from "../workspace/demo";
-import { DemoNote, EmptyState, PageHeading } from "../workspace/components";
+import { useTemplates } from "../templates/TemplateContext";
+import { TemplateStatus } from "../templates/TemplateStatus";
+import type { Template } from "../templates/api";
+import { EmptyState, PageHeading } from "../workspace/components";
+import { useAction } from "../hooks/useAction";
 import { FormError } from "../components/Fields";
 
 function Editor({ template }: { template?: Template }) {
   const [name, setName] = useState(template?.name || "Без названия");
   const [prompt, setPrompt] = useState(template?.prompt || "");
-  const [error, setError] = useState("");
-  const { saveTemplate } = useDemo();
+  const { busy, error, run, setError } = useAction();
+  const { saveTemplate } = useTemplates();
   const navigate = useNavigate();
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   return (
     <>
       <PageHeading
@@ -29,13 +38,17 @@ function Editor({ template }: { template?: Template }) {
             setError("Опишите требования к консультативному листу.");
             return;
           }
-          saveTemplate({
-            id: template?.id || crypto.randomUUID(),
-            name: name.trim() || "Без названия",
-            prompt: prompt.trim(),
-            updatedAt: new Date().toISOString(),
+          void run(async () => {
+            await saveTemplate(
+              {
+                name: name.trim() || "Без названия",
+                prompt,
+              },
+              template?.id,
+            );
+            if (mounted.current)
+              void navigate("/settings/templates", { state: { saved: true } });
           });
-          void navigate("/settings/templates", { state: { saved: true } });
         }}
       >
         <div className="editor-name">
@@ -43,6 +56,7 @@ function Editor({ template }: { template?: Template }) {
           <input
             id="template-name"
             value={name}
+            disabled={busy}
             maxLength={120}
             onChange={(event) => setName(event.target.value)}
             placeholder="Без названия"
@@ -61,6 +75,7 @@ function Editor({ template }: { template?: Template }) {
           <textarea
             id="template-prompt"
             value={prompt}
+            disabled={busy}
             maxLength={15000}
             aria-describedby="prompt-hint"
             aria-invalid={!!error}
@@ -73,10 +88,13 @@ function Editor({ template }: { template?: Template }) {
         </div>
         <FormError message={error} />
         <div className="editor-actions">
-          <DemoNote>Сохранится в демо до перезагрузки страницы.</DemoNote>
-          <button className="button button-primary" type="submit">
+          <button
+            className="button button-primary"
+            type="submit"
+            disabled={busy}
+          >
             <Icon name="check" />
-            Сохранить
+            {busy ? "Сохраняем…" : "Сохранить"}
           </button>
         </div>
       </form>
@@ -86,11 +104,20 @@ function Editor({ template }: { template?: Template }) {
 
 export function TemplateEditor() {
   const { id } = useParams();
-  const { templates } = useDemo();
+  const { templates, loading, error } = useTemplates();
   const template = templates.find((item) => item.id === id);
   return (
     <div className="page-content editor-page">
-      {id && !template ? (
+      {loading || error ? (
+        <>
+          <PageHeading
+            title="Шаблон"
+            back="/settings/templates"
+            backLabel="Мои шаблоны"
+          />
+          <TemplateStatus />
+        </>
+      ) : id && !template ? (
         <>
           <PageHeading
             title="Шаблон не найден"
@@ -99,7 +126,7 @@ export function TemplateEditor() {
           />
           <EmptyState
             title="Такого шаблона нет"
-            description="Возможно, демонстрационные данные сбросились после перезагрузки страницы."
+            description="Шаблон недоступен. Проверьте адрес или вернитесь к списку."
             to="/settings/templates"
             action="К шаблонам"
           />

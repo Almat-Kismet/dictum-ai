@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { exampleTemplate, mockTemplates } from "./templates-api";
 
 const result =
   "Жалобы\nТестовая консультация.\n\nРекомендации\nТребуется проверка врачом.";
@@ -22,6 +23,7 @@ async function start(page: Page, waitForAudio = false) {
       .toBeGreaterThan(0);
 }
 test.beforeEach(async ({ page }) => {
+  await mockTemplates(page);
   await page.addInitScript(() => {
     const browserRecorder = window.MediaRecorder;
     const state = window as unknown as { audioBytes: number };
@@ -127,7 +129,7 @@ test("records real browser audio, uploads correct MIME and consent, processes, o
     expect(body).toContain('filename="consultation.webm"');
     expect(body).toContain("Content-Type: audio/webm");
     expect(body).toContain('name="patient_consent"\r\n\r\ntrue');
-    expect(body).toContain("Составь консультативный лист");
+    expect(body.replace(/\r\n/g, "\n")).toContain(exampleTemplate.prompt);
     await route.fulfill({ json: { status: "queued", job_id: "own-job" } });
   });
   let calls = 0;
@@ -181,6 +183,66 @@ test("records real browser audio, uploads correct MIME and consent, processes, o
   await expect(
     page.getByRole("checkbox", { name: /Я получил/ }),
   ).not.toBeChecked();
+});
+
+test("the selected saved instruction is fixed at capture start even if its template is edited", async ({
+  page,
+}) => {
+  const custom = {
+    ...exampleTemplate,
+    id: "custom",
+    name: "Мой шаблон",
+    prompt: "Исходная инструкция выбранного шаблона.",
+  };
+  await mockTemplates(page, [exampleTemplate, custom]);
+  let uploaded = "";
+  await page.route("**/api/upload", async (route) => {
+    uploaded = route.request().postDataBuffer()!.toString();
+    await route.fulfill({ json: { status: "queued", job_id: "selected-job" } });
+  });
+  await page.route("**/api/status/selected-job", (route) =>
+    route.fulfill({
+      json: { status: "done", result_text: result },
+    }),
+  );
+  await page.goto("/");
+  await page.getByLabel("Шаблон протокола").selectOption(custom.id);
+  await page.getByRole("checkbox", { name: /Я получил/ }).check();
+  await page
+    .getByRole("button", { name: "Начать запись", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Приём идёт", exact: true }),
+  ).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as unknown as { audioBytes: number }).audioBytes,
+      ),
+    )
+    .toBeGreaterThan(0);
+  await page
+    .getByRole("navigation")
+    .getByRole("link", { name: "Настройки", exact: true })
+    .click();
+  await page.getByRole("link", { name: /Мои шаблоны/ }).click();
+  await page.getByRole("link", { name: custom.name, exact: true }).click();
+  await page
+    .getByLabel("Инструкция для консультативного листа", { exact: true })
+    .fill("Изменённая инструкция для следующей записи.");
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(page).toHaveURL("/settings/templates");
+  await page
+    .getByRole("navigation")
+    .getByRole("link", { name: "Запись", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Отправить", exact: true }).click();
+  await expect(
+    page.getByRole("link", { name: "Открыть протокол приёма" }),
+  ).toBeVisible();
+  expect(uploaded).toContain(custom.prompt);
+  expect(uploaded).not.toContain("Изменённая инструкция");
+  expect(uploaded).not.toContain(exampleTemplate.prompt);
 });
 
 test("denied microphone access stays retryable without upload", async ({

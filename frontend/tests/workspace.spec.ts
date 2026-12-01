@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { demoRecordings } from "../src/workspace/demo";
 import { reportSections } from "../src/recording/reportSections";
+import { exampleTemplate, mockTemplates } from "./templates-api";
 
 const jsonSections = [
   {
@@ -196,6 +197,7 @@ async function authenticate(page: Page) {
 
 test.beforeEach(async ({ page }) => {
   await authenticate(page);
+  await mockTemplates(page);
   const jobs = demoRecordings.map((recording) => ({
     job_id: recording.id,
     status:
@@ -367,7 +369,7 @@ test("clipboard failure is visible and retryable", async ({ page }) => {
   await expect(copy).toBeEnabled();
 });
 
-test("templates can be created, edited and navigated without server persistence", async ({
+test("templates persist on the server across edits, reload and direct links", async ({
   page,
 }) => {
   await page.goto("/settings/templates");
@@ -407,10 +409,21 @@ test("templates can be created, edited and navigated without server persistence"
   await page.reload();
   await expect(
     page.getByRole("link", { name: "Изменённый шаблон", exact: true }),
-  ).toHaveCount(0);
-  await expect(
-    page.getByRole("link", { name: "Консультация терапевта", exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: exampleTemplate.name, exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("link", { name: "Изменённый шаблон", exact: true })
+    .click();
+  const url = page.url();
+  await page.goto(url);
+  await expect(
+    page.getByLabel("Название шаблона", { exact: true }),
+  ).toHaveValue("Изменённый шаблон");
+  await expect(
+    page.getByLabel("Инструкция для консультативного листа", { exact: true }),
+  ).toHaveValue("Жалобы и рекомендации. Только факты из записи.");
 });
 
 test("missing, processing and error screens provide a way back", async ({
@@ -446,7 +459,11 @@ test("screens fit the viewport and navigation never covers the add button", asyn
     ["/settings", "Настройки", "settings"],
     ["/settings/templates", "Мои шаблоны", "templates"],
     ["/settings/templates/new", "Без названия", "template-new"],
-    ["/settings/templates/general", "Консультация терапевта", "template-edit"],
+    [
+      `/settings/templates/${exampleTemplate.id}`,
+      exampleTemplate.name,
+      "template-edit",
+    ],
   ];
   for (const [path, heading, image] of screens) {
     await page.goto(path);

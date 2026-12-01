@@ -12,13 +12,6 @@ export interface Recording {
   sections: ReportSection[];
 }
 
-export interface Template {
-  id: string;
-  name: string;
-  prompt: string;
-  updatedAt: string;
-}
-
 // Fictional examples only. No clinical or account data is fetched or persisted.
 const sections: ReportSection[] = [
   {
@@ -92,23 +85,6 @@ export const demoRecordings: Recording[] = [
     createdAt: "2026-11-29T07:40:00+05:00",
     status: "error",
     sections: [],
-  },
-];
-
-export const demoTemplates: Template[] = [
-  {
-    id: "general",
-    name: "Консультация терапевта",
-    updatedAt: "2026-11-28T12:00:00+05:00",
-    prompt:
-      "Составь консультативный лист по следующим разделам: жалобы, анамнез, объективный статус, заключение, рекомендации. Сохраняй назначения врача без изменений. Если данные не указаны в записи, напиши «Не указано».",
-  },
-  {
-    id: "followup",
-    name: "Повторный приём",
-    updatedAt: "2026-11-25T10:00:00+05:00",
-    prompt:
-      "Подготовь краткий лист повторной консультации. Разделы: жалобы, динамика состояния, результаты обследований, рекомендации. Используй только информацию из записи.",
   },
 ];
 

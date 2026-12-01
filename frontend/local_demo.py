@@ -83,6 +83,7 @@ def serve(port: int, origin: str) -> None:
     from database import AsyncSessionLocal, AuthCode, Base, Job, Token, User, engine, get_db
     from audit import audit_router
     from uploads import accept_upload
+    from templates import templates_router
 
     AuthCode.__table__.dialect_options["sqlite"]["autoincrement"] = True
 
@@ -115,6 +116,7 @@ def serve(port: int, origin: str) -> None:
     app = FastAPI(lifespan=lifespan)
     app.include_router(auth.auth_router)
     app.include_router(audit_router)
+    app.include_router(templates_router)
     results: dict[str, str] = {}
 
     async def demo_worker(job_id: str, path: str, instruction: str, user_id: str) -> None:

@@ -1,15 +1,22 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "../components/Icon";
-import { useDemo } from "../workspace/DemoContext";
+import { useTemplates } from "../templates/TemplateContext";
+import { TemplateStatus } from "../templates/TemplateStatus";
 import { useRecording } from "../recording/RecordingContext";
 import { Waveform } from "../recording/Waveform";
 
 export function Home() {
   const recording = useRecording();
   const { phase, seconds, consent, message, progress, label } = recording;
-  const { templates } = useDemo();
-  const [templateId, setTemplateId] = useState("general");
+  const {
+    templates,
+    loading: templatesLoading,
+    error: templatesError,
+  } = useTemplates();
+  const [templateId, setTemplateId] = useState("");
+  const selectedTemplate =
+    templates.find((item) => item.id === templateId) ?? templates[0];
   const active = phase === "recording" || phase === "paused";
   const processing =
     phase === "uploading" || phase === "processing" || phase === "stopping";
@@ -61,14 +68,18 @@ export function Home() {
                 className="mic-button"
                 aria-label="Начать запись"
                 aria-describedby="recording-consent"
-                disabled={!consent || recording.restoring || phase !== "idle"}
-                onClick={() =>
-                  void recording.start(
-                    templates.find((item) => item.id === templateId)?.prompt ??
-                      templates[0]?.prompt ??
-                      "Составь протокол консультации по разделам: жалобы, анамнез, объективный статус, заключение, рекомендации.",
-                  )
+                disabled={
+                  !consent ||
+                  recording.restoring ||
+                  phase !== "idle" ||
+                  templatesLoading ||
+                  !!templatesError ||
+                  !selectedTemplate
                 }
+                onClick={() => {
+                  if (selectedTemplate && !templatesLoading && !templatesError)
+                    void recording.start(selectedTemplate.prompt);
+                }}
               >
                 {phase === "requesting" ? (
                   <span className="spinner" />
@@ -92,10 +103,22 @@ export function Home() {
             <label className="recorder-template">
               Шаблон протокола
               <select
-                value={templateId}
-                disabled={phase !== "idle"}
+                value={selectedTemplate?.id ?? ""}
+                disabled={
+                  phase !== "idle" ||
+                  templatesLoading ||
+                  !!templatesError ||
+                  !selectedTemplate
+                }
                 onChange={(event) => setTemplateId(event.target.value)}
               >
+                {!selectedTemplate && (
+                  <option value="">
+                    {templatesLoading
+                      ? "Загружаем шаблоны…"
+                      : "Нет доступных шаблонов"}
+                  </option>
+                )}
                 {templates.map((template) => (
                   <option key={template.id} value={template.id}>
                     {template.name}
@@ -103,6 +126,16 @@ export function Home() {
                 ))}
               </select>
             </label>
+            <TemplateStatus />
+            {!templatesLoading && !templatesError && !templates.length && (
+              <p className="recorder-footnote">
+                Для начала записи{" "}
+                <Link to="/settings/templates/new">
+                  создайте шаблон протокола
+                </Link>
+                .
+              </p>
+            )}
           </>
         )}
         {active && (

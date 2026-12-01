@@ -17,7 +17,7 @@ import { RecordingDetail } from "../pages/RecordingDetail";
 import { Settings } from "../pages/Settings";
 import { Templates } from "../pages/Templates";
 import { TemplateEditor } from "../pages/TemplateEditor";
-import { DemoProvider } from "./DemoContext";
+import { TemplateProvider } from "../templates/TemplateContext";
 import { RecordingProvider, useRecording } from "../recording/RecordingContext";
 import { EmptyState, PageHeading } from "./components";
 import "./workspace.css";
@@ -137,7 +137,7 @@ export function Workspace({
   userId: string;
 }) {
   return (
-    <DemoProvider>
+    <TemplateProvider key={userId}>
       <RecordingProvider userId={userId}>
         <Routes>
           <Route element={<WorkspaceLayout onLogout={onLogout} />}>
@@ -168,6 +168,6 @@ export function Workspace({
           </Route>
         </Routes>
       </RecordingProvider>
-    </DemoProvider>
+    </TemplateProvider>
   );
 }

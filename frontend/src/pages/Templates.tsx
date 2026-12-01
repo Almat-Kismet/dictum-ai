@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Icon } from "../components/Icon";
-import { useDemo } from "../workspace/DemoContext";
-import { DemoNote, EmptyState, PageHeading } from "../workspace/components";
+import { useTemplates } from "../templates/TemplateContext";
+import { TemplateStatus } from "../templates/TemplateStatus";
+import { EmptyState, PageHeading } from "../workspace/components";
 import { formatDate } from "../workspace/demo";
 
 export function Templates() {
-  const { templates } = useDemo();
+  const { templates, loading, error } = useTemplates();
   const location = useLocation();
   const navigate = useNavigate();
   const [saved] = useState(Boolean(location.state?.saved));
@@ -25,54 +26,56 @@ export function Templates() {
       {saved && (
         <p className="template-saved" role="status">
           <Icon name="check" />
-          Шаблон сохранён в демо.
+          Шаблон сохранён.
         </p>
       )}
-      {templates.length ? (
-        <div className="templates-table-wrap">
-          <table className="templates-table">
-            <thead>
-              <tr>
-                <th scope="col">Название шаблона</th>
-                <th scope="col">Дата изменения</th>
-                <th scope="col">
-                  <span className="visually-hidden">Открыть</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {templates.map((template) => (
-                <tr key={template.id}>
-                  <td>
-                    <Link to={`/settings/templates/${template.id}`}>
-                      <span className="list-icon">
-                        <Icon name="document" />
-                      </span>
-                      <span>{template.name}</span>
-                    </Link>
-                  </td>
-                  <td>
-                    <time dateTime={template.updatedAt}>
-                      {formatDate(template.updatedAt)}
-                    </time>
-                  </td>
-                  <td>
-                    <Icon name="chevron" />
-                  </td>
+      <TemplateStatus />
+      {!loading &&
+        !error &&
+        (templates.length ? (
+          <div className="templates-table-wrap">
+            <table className="templates-table">
+              <thead>
+                <tr>
+                  <th scope="col">Название шаблона</th>
+                  <th scope="col">Дата изменения</th>
+                  <th scope="col">
+                    <span className="visually-hidden">Открыть</span>
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <EmptyState
-          title="Шаблонов пока нет"
-          description="Создайте первый шаблон для своих консультаций."
-          to="/settings/templates/new"
-          action="Создать шаблон"
-        />
-      )}
-      <DemoNote />
+              </thead>
+              <tbody>
+                {templates.map((template) => (
+                  <tr key={template.id}>
+                    <td>
+                      <Link to={`/settings/templates/${template.id}`}>
+                        <span className="list-icon">
+                          <Icon name="document" />
+                        </span>
+                        <span>{template.name}</span>
+                      </Link>
+                    </td>
+                    <td>
+                      <time dateTime={template.updated_at}>
+                        {formatDate(template.updated_at)}
+                      </time>
+                    </td>
+                    <td>
+                      <Icon name="chevron" />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState
+            title="Шаблонов пока нет"
+            description="Создайте первый шаблон для своих консультаций."
+            to="/settings/templates/new"
+            action="Создать шаблон"
+          />
+        ))}
       <Link
         className="add-template"
         to="/settings/templates/new"

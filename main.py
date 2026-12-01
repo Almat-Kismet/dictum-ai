@@ -35,6 +35,7 @@ from analytics import analytics_router, track_scribe_success, track_result_retri
 from auth import auth_router, get_current_user
 from audit import audit_router
 from uploads import accept_upload
+from templates import templates_router
 
 # --- 1. ENV CHECK ---
 load_dotenv()
@@ -93,6 +94,7 @@ app.add_middleware(
 app.include_router(analytics_router)
 app.include_router(auth_router)
 app.include_router(audit_router)
+app.include_router(templates_router)
 
 # --- ИНИЦИАЛИЗАЦИЯ И ФОНОВЫЕ ЗАДАЧИ ---
 @app.on_event("startup")
