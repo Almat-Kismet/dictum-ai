@@ -2,18 +2,35 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { mockTemplates } from "./templates-api";
 
+const activeSessions = [
+  {
+    id: "one",
+    ip_address: "10.20.30.40",
+    user_agent: "Chrome/120 Windows",
+    created_at: "2026-11-28T06:00:00Z",
+  },
+  {
+    id: "two",
+    ip_address: "10.21.31.41",
+    user_agent: "Safari/17 Macintosh",
+    created_at: "2026-11-28T07:00:00Z",
+  },
+];
+
 async function mockApi(
   page: Page,
   options: {
     temporary?: boolean;
     authenticated?: boolean;
     sessions?: boolean;
+    trusted?: boolean;
   } = {},
 ) {
   await mockTemplates(page);
   let authenticated = options.authenticated || false;
   let temporary = options.temporary || false;
   let verificationCount = 0;
+  const loginForms: URLSearchParams[] = [];
   await page.route("**/api/auth/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/me"))
@@ -23,6 +40,26 @@ async function mockApi(
           ? { user_id: "doctor", is_temporary_password: temporary }
           : { detail: "Not authenticated" },
       });
+    if (path.endsWith("/login")) {
+      const form = new URLSearchParams(route.request().postData() || "");
+      loginForms.push(form);
+      if (options.trusted) {
+        if (options.sessions && !form.has("kick_session_id"))
+          return route.fulfill({
+            json: {
+              status: "session_limit_exceeded",
+              active_sessions: activeSessions,
+            },
+          });
+        authenticated = true;
+        return route.fulfill({
+          json: {
+            access_token: "never-store-this",
+            is_temporary_password: temporary,
+          },
+        });
+      }
+    }
     if (path.endsWith("/login") || path.endsWith("/resend-2fa"))
       return route.fulfill({
         json: {
@@ -47,20 +84,7 @@ async function mockApi(
         return route.fulfill({
           json: {
             status: "session_limit_exceeded",
-            active_sessions: [
-              {
-                id: "one",
-                ip_address: "10.20.30.40",
-                user_agent: "Chrome/120 Windows",
-                created_at: "2026-11-28T06:00:00Z",
-              },
-              {
-                id: "two",
-                ip_address: "10.21.31.41",
-                user_agent: "Safari/17 Macintosh",
-                created_at: "2026-11-28T07:00:00Z",
-              },
-            ],
+            active_sessions: activeSessions,
           },
         });
       authenticated = true;
@@ -81,13 +105,16 @@ async function mockApi(
     }
     return route.fulfill({ status: 404, json: {} });
   });
-  return { verificationCount: () => verificationCount };
+  return { verificationCount: () => verificationCount, loginForms };
 }
-async function login(page: Page) {
+async function submitCredentials(page: Page) {
   await page.goto("/login");
   await page.getByLabel("Email", { exact: true }).fill("doctor@clinic.kz");
   await page.getByLabel("Пароль", { exact: true }).fill("Temporary1!");
   await page.getByRole("button", { name: "Войти", exact: true }).click();
+}
+async function login(page: Page) {
+  await submitCredentials(page);
   await expect(
     page.getByRole("heading", { name: "Проверьте почту" }),
   ).toBeVisible();
@@ -96,6 +123,54 @@ async function verify(page: Page) {
   await page.getByLabel("Код подтверждения", { exact: true }).fill("001234");
   await page.getByRole("button", { name: "Подтвердить вход" }).click();
 }
+
+test("trusted browser completes login without requesting a code", async ({
+  page,
+}) => {
+  const backend = await mockApi(page, { trusted: true });
+  await submitCredentials(page);
+  await expect(
+    page.getByRole("heading", { name: "Запись приёма" }),
+  ).toBeVisible();
+  expect(backend.loginForms[0].get("remember_browser")).toBe("true");
+  expect(backend.verificationCount()).toBe(0);
+  expect(
+    await page.evaluate(() => localStorage.length + sessionStorage.length),
+  ).toBe(0);
+});
+
+test("trusted browser selects a session and resubmits credentials", async ({
+  page,
+}) => {
+  const backend = await mockApi(page, { trusted: true, sessions: true });
+  await submitCredentials(page);
+  await expect(
+    page.getByRole("heading", { name: "Выберите сессию" }),
+  ).toBeFocused();
+  const replace = page.getByRole("button", {
+    name: "Завершить сессию и войти",
+  });
+  await replace.nth(1).click();
+  await expect(
+    page.getByRole("heading", { name: "Запись приёма" }),
+  ).toBeVisible();
+  expect(backend.loginForms).toHaveLength(2);
+  expect(backend.loginForms[1].get("kick_session_id")).toBe("two");
+  expect(backend.loginForms[1].get("password")).toBe("Temporary1!");
+  expect(backend.verificationCount()).toBe(0);
+});
+
+test("trusted browser still requires changing a temporary password", async ({
+  page,
+}) => {
+  const backend = await mockApi(page, { trusted: true, temporary: true });
+  await submitCredentials(page);
+  await expect(
+    page.getByRole("heading", { name: "Задайте новый пароль" }),
+  ).toBeVisible();
+  await expect(page).toHaveURL("/change-password");
+  expect(backend.verificationCount()).toBe(0);
+});
 
 test("login, 2FA with leading zeros, home, refresh and logout", async ({
   page,

@@ -169,6 +169,16 @@ class UserSession(Base):
 
     user = relationship("User", back_populates="sessions")
 
+class TrustedBrowser(Base):
+    __tablename__ = "trusted_browsers"
+
+    token_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    last_login_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
 

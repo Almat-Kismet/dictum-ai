@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import os
 import re
 import secrets
@@ -9,7 +10,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -23,6 +24,7 @@ from database import (
     Clinic,
     Job,
     LoginAttempt,
+    TrustedBrowser,
     User,
     UserSession,
     create_audit_log,
@@ -38,6 +40,7 @@ if len(SECRET_KEY) < 32:
     raise RuntimeError("JWT_SECRET must contain at least 32 random characters")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 12  # Токен живет 12 часов
+TRUSTED_BROWSER_TTL = timedelta(days=30)
 MAX_ACTIVE_SESSIONS = 2
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_MINUTES = 15
@@ -124,9 +127,16 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 
-def create_pre_auth_token(user_id: str, challenge_id: int) -> str:
+def create_pre_auth_token(
+    user_id: str, challenge_id: int, remember_browser: bool
+) -> str:
     return create_access_token(
-        data={"sub": user_id, "status": "awaiting_2fa", "challenge_id": challenge_id},
+        data={
+            "sub": user_id,
+            "status": "awaiting_2fa",
+            "challenge_id": challenge_id,
+            "remember_browser": remember_browser,
+        },
         expires_delta=timedelta(minutes=PRE_AUTH_TOKEN_MINUTES),
     )
 
@@ -325,7 +335,7 @@ async def check_lockout(db: AsyncSession, user_id: str) -> None:
     ensure_not_locked(result.scalar_one_or_none())
 
 
-async def issue_challenge(db: AsyncSession, user: User) -> dict:
+async def issue_challenge(db: AsyncSession, user: User, remember_browser: bool) -> dict:
     """Caller holds the user row lock through sending and replacing the challenge."""
     now = datetime.utcnow()
     result = await db.execute(
@@ -355,7 +365,7 @@ async def issue_challenge(db: AsyncSession, user: User) -> dict:
     )
     db.add(challenge)
     await db.flush()
-    token = create_pre_auth_token(user.id, challenge.id)
+    token = create_pre_auth_token(user.id, challenge.id, remember_browser)
     await db.commit()
     return {
         "status": "2fa_required",
@@ -365,9 +375,39 @@ async def issue_challenge(db: AsyncSession, user: User) -> dict:
     }
 
 
+def digest_token(token: str) -> str:
+    return hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
+def trusted_browser_cookie_name(user_id: str) -> str:
+    prefix = "__Host-" if COOKIE_SECURE else ""
+    account = hashlib.sha256(user_id.encode("utf-8")).hexdigest()
+    return f"{prefix}dictum_trust_{account}"
+
+
+def clear_trusted_browser_cookie(response: Response, user_id: str) -> None:
+    response.delete_cookie(
+        trusted_browser_cookie_name(user_id),
+        path="/",
+        secure=COOKIE_SECURE,
+        httponly=True,
+        samesite="lax",
+    )
+
+
+def read_trusted_browser_token(request: Request, user_id: str) -> Optional[str]:
+    token = request.cookies.get(trusted_browser_cookie_name(user_id), "")
+    return token if re.fullmatch(r"[A-Za-z0-9_-]{43}", token) else None
+
+
 @auth_router.post("/login")
 async def login(
-    form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(get_db)
+    request: Request,
+    response: Response,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    remember_browser: bool = Form(default=False),
+    kick_session_id: Optional[str] = Form(default=None, max_length=100),
+    db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
         select(User).where(User.email == form_data.username.strip()).with_for_update()
@@ -381,7 +421,24 @@ async def login(
     ):
         await record_failed_attempt(db, user.id)
         raise HTTPException(401, "Неверный email или пароль")
-    return await issue_challenge(db, user)
+    if remember_browser:
+        token = read_trusted_browser_token(request, user.id)
+        if token:
+            now = datetime.utcnow()
+            trusted = await db.scalar(
+                select(TrustedBrowser)
+                .where(
+                    TrustedBrowser.token_digest == digest_token(token),
+                    TrustedBrowser.user_id == user.id,
+                    TrustedBrowser.last_login_at > now - TRUSTED_BROWSER_TTL,
+                )
+                .with_for_update()
+            )
+            if trusted is not None:
+                return await complete_login(
+                    db, user, request, response, now, kick_session_id, trusted=trusted
+                )
+    return await issue_challenge(db, user, remember_browser)
 
 
 async def load_challenge_user(db: AsyncSession, payload: dict) -> User:
@@ -409,7 +466,7 @@ async def resend_2fa(
     )
     if not result.scalar_one_or_none():
         raise HTTPException(401, "Сессия подтверждения истекла. Войдите заново.")
-    return await issue_challenge(db, user)
+    return await issue_challenge(db, user, payload.get("remember_browser") is True)
 
 
 @auth_router.post("/verify-2fa")
@@ -440,6 +497,31 @@ async def verify_2fa(
         await record_failed_attempt(db, user.id)
         raise HTTPException(400, "Неверный код подтверждения")
 
+    return await complete_login(
+        db,
+        user,
+        request,
+        response,
+        now,
+        req_data.kick_session_id,
+        challenge=challenge,
+        remember_browser=payload.get("remember_browser") is True,
+    )
+
+
+async def complete_login(
+    db: AsyncSession,
+    user: User,
+    request: Request,
+    response: Response,
+    now: datetime,
+    kick_session_id: Optional[str],
+    *,
+    challenge: Optional[AuthCode] = None,
+    remember_browser: bool = False,
+    trusted: Optional[TrustedBrowser] = None,
+) -> dict:
+    """Complete an authenticated login while holding the account row lock."""
     await db.execute(
         delete(UserSession).where(
             UserSession.user_id == user.id,
@@ -447,19 +529,18 @@ async def verify_2fa(
             <= now - timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
         )
     )
-    if req_data.kick_session_id:
-        await db.execute(
-            delete(UserSession).where(
-                UserSession.id == req_data.kick_session_id,
-                UserSession.user_id == user.id,
-            )
-        )
-    result = await db.execute(
+    active_sessions = await db.scalars(
         select(UserSession)
         .where(UserSession.user_id == user.id)
         .order_by(UserSession.created_at)
     )
-    sessions = result.scalars().all()
+    sessions = list(active_sessions)
+    selected = next(
+        (session for session in sessions if session.id == kick_session_id), None
+    )
+    if selected is not None:
+        await db.delete(selected)
+        sessions.remove(selected)
     if len(sessions) >= MAX_ACTIVE_SESSIONS:
         await db.commit()
         return {
@@ -487,9 +568,32 @@ async def verify_2fa(
             user_id=user.id,
             ip_address=request.client.host if request.client else "unknown",
             user_agent=request.headers.get("user-agent", "unknown"),
+            created_at=now,
         )
     )
-    await db.execute(delete(AuthCode).where(AuthCode.user_id == user.id))
+    browser_token = None
+    if trusted is not None:
+        browser_token = read_trusted_browser_token(request, user.id)
+        trusted.last_login_at = now
+    if challenge is not None:
+        await db.delete(challenge)
+        if remember_browser:
+            previous_token = read_trusted_browser_token(request, user.id)
+            if previous_token:
+                await db.execute(
+                    delete(TrustedBrowser).where(
+                        TrustedBrowser.user_id == user.id,
+                        TrustedBrowser.token_digest == digest_token(previous_token),
+                    )
+                )
+            browser_token = secrets.token_urlsafe(32)
+            db.add(
+                TrustedBrowser(
+                    token_digest=digest_token(browser_token),
+                    user_id=user.id,
+                    last_login_at=now,
+                )
+            )
     await db.execute(delete(LoginAttempt).where(LoginAttempt.user_id == user.id))
     add_audit(db, request, user.id, "login_success")
     for action in (
@@ -503,7 +607,7 @@ async def verify_2fa(
         )
         if found.scalar_one_or_none() is None:
             add_audit(db, request, user.id, action)
-    # Code consumption, session replacement and audit are one transaction.
+    # Code consumption, browser trust, session replacement and audit commit together.
     await db.commit()
     response.set_cookie(
         "access_token",
@@ -514,6 +618,16 @@ async def verify_2fa(
         domain=COOKIE_DOMAIN,
         max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
     )
+    if browser_token:
+        response.set_cookie(
+            trusted_browser_cookie_name(user.id),
+            browser_token,
+            httponly=True,
+            secure=COOKIE_SECURE,
+            samesite="lax",
+            path="/",
+            max_age=int(TRUSTED_BROWSER_TTL.total_seconds()),
+        )
     return {
         "access_token": access_token,
         "token_type": "bearer",
@@ -525,6 +639,7 @@ async def verify_2fa(
 async def change_password(
     req_data: ChangePasswordRequest,
     request: Request,
+    response: Response,
     current_user: User = Depends(get_authenticated_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -555,8 +670,10 @@ async def change_password(
         )
     )
     await db.execute(delete(AuthCode).where(AuthCode.user_id == user.id))
+    await db.execute(delete(TrustedBrowser).where(TrustedBrowser.user_id == user.id))
     add_audit(db, request, user.id, "password_changed")
     await db.commit()
+    clear_trusted_browser_cookie(response, user.id)
     return {"status": "success", "detail": "Пароль успешно изменен."}
 
 
@@ -617,11 +734,17 @@ async def delete_account(
     db: AsyncSession = Depends(get_db),
 ):
     await db.execute(
+        select(User.id).where(User.id == current_user.id).with_for_update()
+    )
+    await db.execute(
         update(Job)
         .where(Job.user_id == current_user.id)
         .values(encrypted_result=None, status="anonymized")
     )
     await db.execute(delete(UserSession).where(UserSession.user_id == current_user.id))
+    await db.execute(
+        delete(TrustedBrowser).where(TrustedBrowser.user_id == current_user.id)
+    )
     await db.execute(
         update(User)
         .where(User.id == current_user.id)
@@ -636,4 +759,5 @@ async def delete_account(
     await db.commit()
     await create_audit_log(db, request, str(current_user.id), "account_deleted")
     clear_auth_cookie(response)
+    clear_trusted_browser_cookie(response, current_user.id)
     return {"status": "account_deleted"}

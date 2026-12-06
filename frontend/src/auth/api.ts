@@ -27,6 +27,7 @@ export interface ActiveSession {
 export type VerifyResult =
   | { status: "session_limit_exceeded"; active_sessions: ActiveSession[] }
   | { access_token: string; is_temporary_password: boolean };
+export type LoginResult = ChallengeResponse | VerifyResult;
 
 export const baseUrl = (import.meta.env.VITE_API_URL || "/api").replace(
   /\/$/,
@@ -104,16 +105,12 @@ const isChallenge = (data: Record<string, unknown>) =>
       Number.isFinite(data.resend_after) &&
       data.resend_after >= 0));
 
-async function requestChallenge(
-  path: string,
-  init: RequestInit,
-): Promise<ChallengeResponse> {
-  const data = await request<
-    Omit<ChallengeResponse, "expires_in" | "resend_after"> & {
-      expires_in?: number;
-      resend_after?: number;
-    }
-  >(path, init, isChallenge);
+type ChallengeWire = Omit<ChallengeResponse, "expires_in" | "resend_after"> & {
+  expires_in?: number;
+  resend_after?: number;
+};
+
+function normalizeChallenge(data: ChallengeWire): ChallengeResponse {
   // The original Bubble backend omits timing metadata; its code TTL is 5 minutes.
   // These values drive the UI only. The server still verifies token/code expiry.
   return {
@@ -126,7 +123,9 @@ const isUser = (data: Record<string, unknown>) =>
   typeof data.user_id === "string" &&
   typeof data.is_temporary_password === "boolean";
 const isVerification = (data: Record<string, unknown>) =>
-  (typeof data.access_token === "string" &&
+  (data.status === undefined &&
+    typeof data.access_token === "string" &&
+    data.access_token.length > 0 &&
     typeof data.is_temporary_password === "boolean") ||
   (data.status === "session_limit_exceeded" &&
     Array.isArray(data.active_sessions) &&
@@ -145,12 +144,30 @@ const isVerification = (data: Record<string, unknown>) =>
 
 export const api = {
   me: () => request<CurrentUser>("/auth/me", {}, isUser),
-  login: (email: string, password: string) =>
-    requestChallenge("/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ username: email.trim(), password }),
-    }),
+  login: async (
+    email: string,
+    password: string,
+    sessionId?: string,
+  ): Promise<LoginResult> => {
+    const form = new URLSearchParams({
+      username: email.trim(),
+      password,
+      remember_browser: "true",
+    });
+    if (sessionId) form.set("kick_session_id", sessionId);
+    const data = await request<ChallengeWire | VerifyResult>(
+      "/auth/login",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: form,
+      },
+      (data) => isChallenge(data) || isVerification(data),
+    );
+    return "status" in data && data.status === "2fa_required"
+      ? normalizeChallenge(data)
+      : data;
+  },
   verify: (token: string, code: string, sessionId?: string) =>
     request<VerifyResult>(
       "/auth/verify-2fa",
@@ -165,10 +182,12 @@ export const api = {
     ),
   resend: async (token: string) => {
     try {
-      return await requestChallenge("/auth/resend-2fa", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const data = await request<ChallengeWire>(
+        "/auth/resend-2fa",
+        { method: "POST", headers: { Authorization: `Bearer ${token}` } },
+        isChallenge,
+      );
+      return normalizeChallenge(data);
     } catch (error) {
       if (error instanceof ApiError && error.status === 404)
         throw new ApiError(

@@ -73,6 +73,7 @@ export function App() {
             </div>
           )}
           <Login
+            onComplete={completeLogin}
             onChallenge={(data, email) => {
               setNotice("");
               startChallenge(data, email);

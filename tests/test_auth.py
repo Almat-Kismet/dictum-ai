@@ -18,7 +18,16 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # no
 
 import auth  # noqa: E402
 from templates import templates_router  # noqa: E402
-from database import AuditLog, AuthCode, Base, LoginAttempt, User, UserSession, get_db  # noqa: E402
+from database import (  # noqa: E402
+    AuditLog,
+    AuthCode,
+    Base,
+    LoginAttempt,
+    TrustedBrowser,
+    User,
+    UserSession,
+    get_db,
+)
 
 PASSWORD = "Temporary1!"
 NEW_PASSWORD = "Permanent2&"
@@ -68,9 +77,8 @@ class AuthTestCase(unittest.IsolatedAsyncioTestCase):
         async def working_api(user: User = Depends(auth.get_current_user)):
             return {"user_id": user.id}
 
-        self.client = AsyncClient(
-            transport=ASGITransport(app=app), base_url="https://api.dictum.kz"
-        )
+        self.transport = ASGITransport(app=app)
+        self.client = AsyncClient(transport=self.transport, base_url="https://api.dictum.kz")
         self.mail = AsyncMock()
         self.mail_patch = patch.object(auth, "send_2fa_email", self.mail)
         self.mail_patch.start()
@@ -87,6 +95,29 @@ class AuthTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status_code, 200, result.text)
         self.assertNotIn("access_token", result.json())
         return result.json()["pre_auth_token"]
+
+    async def browser_login(
+        self, client=None, *, email="doctor@clinic.kz", password=PASSWORD, **form
+    ):
+        return await (client or self.client).post(
+            "/auth/login",
+            data={
+                "username": email,
+                "password": password,
+                "remember_browser": "true",
+                **form,
+            },
+        )
+
+    async def remember_browser(self):
+        login = await self.browser_login()
+        self.assertEqual(login.json()["status"], "2fa_required")
+        cookie_name = auth.trusted_browser_cookie_name("doctor")
+        self.assertNotIn(cookie_name, self.client.cookies)
+        result = await self.verify(login.json()["pre_auth_token"])
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertIn(cookie_name, self.client.cookies)
+        return result
 
     async def verify(self, token, code=None, **extra):
         return await self.client.post(
@@ -110,6 +141,171 @@ class AuthTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 class AuthTests(AuthTestCase):
+    async def test_trusted_browser_requires_password_and_remembers_after_logout(self):
+        verified = await self.remember_browser()
+        name = auth.trusted_browser_cookie_name("doctor")
+        browser_cookie = next(
+            value
+            for value in verified.headers.get_list("set-cookie")
+            if value.startswith(name + "=")
+        )
+        for attribute in ("HttpOnly", "Secure", "SameSite=lax", "Max-Age=2592000"):
+            self.assertIn(attribute, browser_cookie)
+        self.assertNotIn("Domain=", browser_cookie)
+        await self.client.post("/auth/logout")
+        self.assertEqual((await self.client.get("/auth/me")).status_code, 401)
+        self.mail.reset_mock()
+        self.assertEqual((await self.browser_login(password="wrong")).status_code, 401)
+        result = await self.browser_login()
+        self.assertIn("access_token", result.json())
+        self.assertEqual((await self.client.get("/working-api")).status_code, 200)
+        self.mail.assert_not_called()
+        async with self.sessions() as db:
+            browser = await db.scalar(select(TrustedBrowser))
+            self.assertEqual(
+                browser.token_digest, auth.digest_token(self.client.cookies[name])
+            )
+            self.assertIsNone(await db.scalar(select(LoginAttempt)))
+            actions = (await db.scalars(select(AuditLog.action))).all()
+            self.assertEqual(actions.count("login_success"), 2)
+            self.assertEqual(actions.count("tos_accepted_v1.0"), 1)
+
+    async def test_trust_is_isolated_by_account_and_browser_profile(self):
+        await self.remember_browser()
+        name = auth.trusted_browser_cookie_name("doctor")
+        token = self.client.cookies[name]
+        other_name = auth.trusted_browser_cookie_name("other")
+        self.client.cookies.set(other_name, token, domain="api.dictum.kz")
+        other = await self.browser_login(email="other@clinic.kz")
+        self.assertEqual(other.json()["status"], "2fa_required")
+        async with AsyncClient(
+            transport=self.transport,
+            base_url=str(self.client.base_url),
+            headers={"User-Agent": self.client.headers["User-Agent"]},
+        ) as other_browser:
+            result = await self.browser_login(other_browser)
+            self.assertEqual(result.json()["status"], "2fa_required")
+
+    async def test_existing_clients_still_require_a_code_with_a_trusted_cookie(self):
+        await self.remember_browser()
+        await self.client.post("/auth/logout")
+        await self.login()
+
+    async def test_resending_code_preserves_browser_enrollment(self):
+        result = await self.browser_login()
+        async with self.sessions() as db:
+            await db.execute(
+                update(AuthCode).values(
+                    expires_at=datetime.utcnow() + timedelta(minutes=3)
+                )
+            )
+            await db.commit()
+        response = await self.client.post(
+            "/auth/resend-2fa",
+            headers={"Authorization": f"Bearer {result.json()['pre_auth_token']}"},
+        )
+        await self.verify(response.json()["pre_auth_token"])
+        self.assertIn(auth.trusted_browser_cookie_name("doctor"), self.client.cookies)
+
+    async def test_challenge_at_session_limit_does_not_enroll_browser(self):
+        await self.add_session("first")
+        await self.add_session("second")
+        result = await self.browser_login()
+        token = result.json()["pre_auth_token"]
+        result = await self.verify(token)
+        self.assertEqual(result.json()["status"], "session_limit_exceeded")
+        async with self.sessions() as db:
+            self.assertIsNone(await db.scalar(select(TrustedBrowser)))
+        result = await self.verify(token, kick_session_id="first")
+        self.assertIn("access_token", result.json())
+        self.assertIn(auth.trusted_browser_cookie_name("doctor"), self.client.cookies)
+
+    async def test_trust_expires_at_thirty_days_and_only_login_extends_it(self):
+        await self.remember_browser()
+        await self.client.post("/auth/logout")
+        now = datetime.utcnow()
+
+        async def set_last_login(age):
+            async with self.sessions() as db:
+                await db.execute(update(TrustedBrowser).values(last_login_at=now - age))
+                await db.commit()
+
+        age = timedelta(days=30, seconds=-1)
+        await set_last_login(age)
+        with patch.object(auth, "datetime", wraps=datetime) as clock:
+            clock.utcnow.return_value = now
+            await self.client.get("/auth/me")
+            await self.browser_login(password="wrong")
+            async with self.sessions() as db:
+                self.assertEqual(
+                    await db.scalar(select(TrustedBrowser.last_login_at)), now - age
+                )
+            self.assertIn("access_token", (await self.browser_login()).json())
+            async with self.sessions() as db:
+                self.assertEqual(await db.scalar(select(TrustedBrowser.last_login_at)), now)
+
+            await set_last_login(timedelta(days=30))
+            result = await self.browser_login()
+            self.assertEqual(result.json()["status"], "2fa_required")
+            old_token = self.client.cookies[auth.trusted_browser_cookie_name("doctor")]
+            result = await self.verify(result.json()["pre_auth_token"])
+            self.assertIn("access_token", result.json())
+            self.assertNotEqual(
+                self.client.cookies[auth.trusted_browser_cookie_name("doctor")], old_token
+            )
+
+    async def test_trusted_login_limit_requires_current_trust_and_owned_session(self):
+        await self.remember_browser()
+        await self.client.post("/auth/logout")
+        await self.add_session("first")
+        await self.add_session("second")
+        await self.add_session("foreign", "other")
+        self.mail.reset_mock()
+        for selection in ({}, {"kick_session_id": "foreign"}):
+            result = await self.browser_login(**selection)
+            self.assertEqual(result.json()["status"], "session_limit_exceeded")
+            self.assertEqual(
+                {session["id"] for session in result.json()["active_sessions"]},
+                {"first", "second"},
+            )
+            self.assertNotIn("set-cookie", result.headers)
+        self.mail.assert_not_called()
+        result = await self.browser_login(kick_session_id="first")
+        self.assertIn("access_token", result.json())
+        async with self.sessions() as db:
+            self.assertIsNone(await db.get(UserSession, "first"))
+            self.assertIsNotNone(await db.get(UserSession, "foreign"))
+            await db.execute(
+                update(TrustedBrowser).values(
+                    last_login_at=datetime.utcnow() - timedelta(days=31)
+                )
+            )
+            await db.commit()
+        result = await self.browser_login(kick_session_id="second")
+        self.assertEqual(result.json()["status"], "2fa_required")
+        async with self.sessions() as db:
+            self.assertIsNotNone(await db.get(UserSession, "second"))
+
+    async def test_password_change_revokes_all_trusted_browsers(self):
+        await self.remember_browser()
+        name = auth.trusted_browser_cookie_name("doctor")
+        original_token = self.client.cookies[name]
+        self.client.cookies.delete(name)
+        await self.remember_browser()
+        response = await self.client.post(
+            "/auth/change-password",
+            json={"old_password": PASSWORD, "new_password": NEW_PASSWORD},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(name, self.client.cookies)
+        async with self.sessions() as db:
+            self.assertEqual((await db.scalars(select(TrustedBrowser))).all(), [])
+        self.client.cookies.set(name, original_token, domain="api.dictum.kz")
+        self.assertEqual(
+            (await self.browser_login(password=NEW_PASSWORD)).json()["status"],
+            "2fa_required",
+        )
+
     async def test_login_2fa_cookie_me_and_logout(self):
         token = await self.login()
         self.assertEqual((await self.client.get("/auth/me")).status_code, 401)
@@ -419,3 +615,14 @@ class PostgresConcurrencyTests(AuthTestCase):
         token = await self.login()
         results = await asyncio.gather(self.verify(token), self.verify(token))
         self.assertCountEqual([r.status_code for r in results], [200, 401])
+
+    async def test_parallel_trusted_logins_cannot_exceed_session_limit(self):
+        await self.remember_browser()
+        results = await asyncio.gather(self.browser_login(), self.browser_login())
+        self.assertCountEqual(
+            [result.json().get("status", "success") for result in results],
+            ["success", "session_limit_exceeded"],
+        )
+        async with self.sessions() as db:
+            sessions = (await db.scalars(select(UserSession))).all()
+            self.assertEqual(len(sessions), auth.MAX_ACTIVE_SESSIONS)

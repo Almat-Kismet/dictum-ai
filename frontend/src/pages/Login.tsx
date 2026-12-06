@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { api } from "../auth/api";
-import type { ChallengeResponse } from "../auth/api";
+import type { ActiveSession, ChallengeResponse } from "../auth/api";
 import { FormError, PasswordField, SubmitButton } from "../components/Fields";
+import { SessionList } from "../components/SessionList";
 import { useAction } from "../hooks/useAction";
 
 function LegalLink({ url, children }: { url?: string; children: ReactNode }) {
@@ -17,20 +18,63 @@ function LegalLink({ url, children }: { url?: string; children: ReactNode }) {
 }
 export function Login({
   onChallenge,
+  onComplete,
 }: {
   onChallenge: (data: ChallengeResponse, email: string) => void;
+  onComplete: () => Promise<void>;
 }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const { busy, error, run } = useAction();
+  const [sessions, setSessions] = useState<ActiveSession[] | null>(null);
+  const { busy, error, run, setError } = useAction();
+  const sessionHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (sessions) sessionHeading.current?.focus();
+  }, [sessions]);
+
+  const login = (sessionId?: string) =>
+    void run(async () => {
+      const result = await api.login(email, password, sessionId);
+      if ("status" in result && result.status === "session_limit_exceeded") {
+        setSessions(result.active_sessions);
+        return;
+      }
+      setPassword("");
+      if ("status" in result) onChallenge(result, email.trim());
+      else await onComplete();
+    });
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    void run(async () => {
-      const result = await api.login(email, password);
-      setPassword("");
-      onChallenge(result, email.trim());
-    });
+    login();
   };
+
+  if (sessions)
+    return (
+      <>
+        <h2 ref={sessionHeading} tabIndex={-1}>
+          Выберите сессию
+        </h2>
+        <p className="form-description">
+          В аккаунте уже есть две активные сессии. Завершите одну, чтобы
+          продолжить здесь.
+        </p>
+        <SessionList sessions={sessions} busy={busy} onSelect={login} />
+        <FormError message={error} />
+        <button
+          type="button"
+          className="secondary-button"
+          disabled={busy}
+          onClick={() => {
+            setPassword("");
+            setSessions(null);
+            setError("");
+          }}
+        >
+          Вернуться ко входу
+        </button>
+      </>
+    );
+
   return (
     <>
       <h2>Войдите в Dictum AI</h2>

@@ -222,6 +222,23 @@ update
     public.logs for each row execute function prevent_append_only_mutation();
 
 
+-- public.trusted_browsers definition
+
+-- Drop table
+
+-- DROP TABLE trusted_browsers;
+
+CREATE TABLE trusted_browsers (
+	token_digest varchar(64) NOT NULL,
+	user_id varchar NOT NULL,
+	last_login_at timestamp NOT NULL,
+	CONSTRAINT trusted_browsers_pkey PRIMARY KEY (token_digest),
+	CONSTRAINT trusted_browsers_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX ix_trusted_browsers_last_login_at ON public.trusted_browsers USING btree (last_login_at);
+CREATE INDEX ix_trusted_browsers_user_id ON public.trusted_browsers USING btree (user_id);
+
+
 -- public.user_sessions definition
 
 -- Drop table
