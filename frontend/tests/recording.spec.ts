@@ -4,15 +4,18 @@ import { exampleTemplate, mockTemplates } from "./templates-api";
 
 const result =
   "Жалобы\nТестовая консультация.\n\nРекомендации\nТребуется проверка врачом.";
+const pauseButton = (page: Page) =>
+  page.getByRole("button", { name: "Пауза", exact: true });
+const reportLink = (page: Page) =>
+  page.getByRole("link", { name: "Открыть протокол приёма" });
+
 async function start(page: Page, waitForAudio = false) {
   await page.goto("/");
   await page.getByRole("checkbox", { name: /Я получил/ }).check();
   await page
     .getByRole("button", { name: "Начать запись", exact: true })
     .click();
-  await expect(
-    page.getByRole("heading", { name: "Приём идёт", exact: true }),
-  ).toBeVisible();
+  await expect(pauseButton(page)).toBeEnabled();
   if (waitForAudio)
     await expect
       .poll(() =>
@@ -56,6 +59,159 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/jobs/history", (route) =>
     route.fulfill({ json: [] }),
   );
+});
+
+for (const viewport of [
+  { width: 320, height: 568 },
+  { width: 360, height: 640 },
+  { width: 390, height: 844 },
+  { width: 1440, height: 1000 },
+]) {
+  test(`all recording states fit at ${viewport.width}×${viewport.height}`, async ({
+    page,
+    isMobile,
+  }) => {
+    const mobileLayout = viewport.width < 760;
+    test.skip(isMobile !== mobileLayout, "Run on the matching browser profile");
+    await page.setViewportSize(viewport);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    let finished = false;
+    await page.route("**/api/upload", (route) =>
+      route.fulfill({ json: { status: "queued", job_id: "layout-job" } }),
+    );
+    await page.route("**/api/status/layout-job", (route) =>
+      route.fulfill({
+        json: finished
+          ? { status: "done", result_text: result }
+          : { status: "processing_llm", result_text: null },
+      }),
+    );
+    await page.goto("/");
+    const header = (await page.locator(".workspace-header").boundingBox())!;
+    const top = header.y + header.height;
+    const bottom = mobileLayout
+      ? (await page.locator(".workspace-sidebar").boundingBox())!.y
+      : viewport.height;
+    const middle = (top + bottom) / 2;
+    const orbit = (await page.locator(".mic-orbit").boundingBox())!;
+    const consent = (await page.locator(".consent-card").boundingBox())!;
+    const template = (await page.getByLabel("Шаблон протокола").boundingBox())!;
+    expect(consent.y - (orbit.y + orbit.height)).toBeGreaterThanOrEqual(32);
+    expect(orbit.y).toBeGreaterThan(top);
+    expect(template.y + template.height).toBeLessThan(bottom);
+
+    await start(page, true);
+    await expect(page.getByRole("heading", { name: "Приём идёт" })).toHaveCount(
+      0,
+    );
+    const timer = page.getByRole("timer");
+    await expect(timer).toHaveCSS("font-size", mobileLayout ? "18px" : "22px");
+    const timerBox = (await timer.boundingBox())!;
+    expect(timerBox.y - top).toBeGreaterThanOrEqual(0);
+    expect(timerBox.y - top).toBeLessThanOrEqual(32);
+    const wave = (await page.locator(".audio-waveform").boundingBox())!;
+    expect(Math.abs(wave.y + wave.height / 2 - middle)).toBeLessThanOrEqual(2);
+
+    const send = page.getByRole("button", { name: "Отправить", exact: true });
+    const discard = page.getByRole("button", { name: "Удалить", exact: true });
+    const recordingDiscard = (await discard.boundingBox())!;
+    await pauseButton(page).click();
+    const resume = page.getByRole("button", {
+      name: "Продолжить",
+      exact: true,
+    });
+    await expect(resume).toBeEnabled();
+    await expect(
+      page.getByRole("heading", { name: "Запись на паузе" }),
+    ).toHaveCount(0);
+    const pausedDiscard = (await discard.boundingBox())!;
+    expect(pausedDiscard.height).toBeGreaterThanOrEqual(44);
+    expect(pausedDiscard.y + pausedDiscard.height).toBeLessThan(bottom);
+    if (mobileLayout) {
+      expect(pausedDiscard).toEqual(recordingDiscard);
+      expect((await resume.boundingBox())!.y).toBe(pausedDiscard.y);
+      expect((await send.boundingBox())!.y).toBe(pausedDiscard.y);
+      if (viewport.width <= 374)
+        await expect(resume).toHaveCSS("flex-direction", "column");
+    }
+
+    await send.click();
+    const progress = page.getByRole("progressbar");
+    await expect(progress).toHaveAttribute("aria-valuenow", "85");
+    await expect(
+      page.getByRole("heading", { name: "Готовим протокол" }),
+    ).toHaveCount(0);
+    const thinking = (await page.locator(".thinking-animation").boundingBox())!;
+    const progressBox = (await progress.boundingBox())!;
+    expect(thinking.y).toBeGreaterThan(top);
+    expect(thinking.y + thinking.height / 2).toBeLessThan(middle);
+    expect(progressBox.y + progressBox.height).toBeLessThan(bottom);
+
+    finished = true;
+    await expect(reportLink(page)).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Протокол готов" }),
+    ).toHaveCount(0);
+    const success = (await page.locator(".success-animation").boundingBox())!;
+    const actions = (await page
+      .locator(".recorder-finish-actions")
+      .boundingBox())!;
+    expect(success.y).toBeGreaterThan(top);
+    expect(success.y + success.height / 2).toBeLessThan(middle);
+    expect(actions.y + actions.height).toBeLessThan(bottom);
+  });
+}
+
+test("a quiet pulse travels right and the waveform rests when motion stops", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    AnalyserNode.prototype.getByteTimeDomainData = (data) => {
+      data.fill(
+        128 + Number(document.documentElement.dataset.testAmplitude || 0),
+      );
+    };
+  });
+  await page.clock.install();
+  await start(page);
+  const waveform = page.locator(".audio-waveform");
+  const paintedColumns = (row: number) =>
+    waveform.evaluate((element, rowFraction) => {
+      const canvas = element as HTMLCanvasElement;
+      const { width, height } = canvas;
+      const pixels = canvas
+        .getContext("2d")!
+        .getImageData(0, Math.floor(height * rowFraction), width, 1).data;
+      return Array.from({ length: width }, (_, column) => column).filter(
+        (column) => pixels[column * 4 + 3] > 128,
+      );
+    }, row);
+  const setAmplitude = (value: number) =>
+    page.evaluate((amplitude) => {
+      document.documentElement.dataset.testAmplitude = String(amplitude);
+    }, value);
+
+  await page.clock.runFor(160);
+  expect(await paintedColumns(0.3)).toHaveLength(0);
+  await setAmplitude(16);
+  await page.clock.runFor(68);
+  const initial = await paintedColumns(0.3);
+  expect(initial.length).toBeGreaterThan(0);
+  expect(initial[0]).toBeLessThan(20);
+  await setAmplitude(0);
+  await page.clock.runFor(320);
+  const shifted = await paintedColumns(0.3);
+  expect(shifted.length).toBeGreaterThan(0);
+  expect(shifted[0]).toBeGreaterThan(initial[0] + 20);
+  await pauseButton(page).click();
+  expect(await paintedColumns(0.3)).toHaveLength(0);
+  expect((await paintedColumns(0.5)).length).toBeGreaterThan(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByRole("button", { name: "Продолжить", exact: true }).click();
+  await setAmplitude(80);
+  await page.clock.runFor(320);
+  expect(await paintedColumns(0.3)).toHaveLength(0);
+  expect((await paintedColumns(0.5)).length).toBeGreaterThan(0);
 });
 
 test("consent gates real capture; pause stops time; navigation preserves recording; delete resets consent", async ({
@@ -160,9 +316,7 @@ test("records real browser audio, uploads correct MIME and consent, processes, o
     path: testInfo.outputPath("processing.png"),
     fullPage: true,
   });
-  await expect(
-    page.getByRole("heading", { name: "Протокол готов", exact: true }),
-  ).toBeVisible({ timeout: 15_000 });
+  await expect(reportLink(page)).toBeVisible({ timeout: 15_000 });
   await page.screenshot({
     path: testInfo.outputPath("done.png"),
     fullPage: true,
@@ -181,9 +335,7 @@ test("records real browser audio, uploads correct MIME and consent, processes, o
     .getByRole("navigation")
     .getByRole("link", { name: "Запись", exact: true })
     .click();
-  await expect(
-    page.getByRole("heading", { name: "Протокол готов", exact: true }),
-  ).toBeVisible();
+  await expect(reportLink(page)).toBeVisible();
   await page.getByRole("button", { name: "Начать новую консультацию" }).click();
   await expect(
     page.getByRole("checkbox", { name: /Я получил/ }),
@@ -216,9 +368,7 @@ test("the selected saved instruction is fixed at capture start even if its templ
   await page
     .getByRole("button", { name: "Начать запись", exact: true })
     .click();
-  await expect(
-    page.getByRole("heading", { name: "Приём идёт", exact: true }),
-  ).toBeVisible();
+  await expect(pauseButton(page)).toBeEnabled();
   await expect
     .poll(() =>
       page.evaluate(
@@ -291,9 +441,7 @@ test("network failure preserves audio across reload and retries with the same id
     page.getByText("Ожидаем соединения", { exact: true }),
   ).toBeVisible();
   await page.reload();
-  await expect(
-    page.getByRole("heading", { name: "Протокол готов", exact: true }),
-  ).toBeVisible();
+  await expect(reportLink(page)).toBeVisible();
   expect(ids).toHaveLength(2);
   expect(ids[0]).toBe(ids[1]);
 });

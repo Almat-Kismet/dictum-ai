@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 
 const BAR_COUNT = 49;
-const SAMPLE_INTERVAL = 50;
+const SAMPLE_INTERVAL = 32;
 
 export function Waveform({
   analyser,
@@ -60,14 +60,14 @@ export function Waveform({
       let sum = 0;
       for (const sample of data) sum += ((sample - 128) / 128) ** 2;
       // RMS tracks microphone volume independently of speech frequency.
-      const target = Math.min(1, Math.sqrt(sum / data.length) * 4);
+      const target = Math.min(1, Math.sqrt(sum / data.length) * 6);
       const elapsed = Math.min(100, Math.max(0, time - (previousTime ?? time)));
       previousTime = time;
-      const smoothing = 1 - Math.exp(-elapsed / (target > level ? 40 : 160));
+      const smoothing = 1 - Math.exp(-elapsed / (target > level ? 20 : 80));
       level += (target - level) * smoothing;
       if (lastSample === null || time - lastSample >= SAMPLE_INTERVAL) {
-        levels.shift();
-        levels.push(level);
+        levels.pop();
+        levels.unshift(level);
         lastSample = time;
       }
       paint();
