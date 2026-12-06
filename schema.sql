@@ -47,7 +47,7 @@ CREATE SEQUENCE logs_id_seq
 
 CREATE TABLE clinics (
 	id varchar DEFAULT uuid_generate_v4() NOT NULL,
-	"name" varchar NOT NULL,
+	name varchar NOT NULL,
 	billing_plan varchar NULL,
 	created_at timestamp DEFAULT now() NOT NULL,
 	CONSTRAINT clinics_pkey PRIMARY KEY (id)
@@ -266,7 +266,7 @@ CREATE INDEX ix_user_sessions_user_id ON public.user_sessions USING btree (user_
 CREATE TABLE user_templates (
 	id varchar NOT NULL,
 	user_id varchar NOT NULL,
-	"name" varchar(120) NOT NULL,
+	name varchar(120) NOT NULL,
 	prompt text NOT NULL,
 	created_at timestamptz DEFAULT CURRENT_TIMESTAMP NOT NULL,
 	updated_at timestamptz DEFAULT CURRENT_TIMESTAMP NOT NULL,

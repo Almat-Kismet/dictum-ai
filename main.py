@@ -77,13 +77,13 @@ processing_semaphore = asyncio.Semaphore(CONCURRENT_JOB_LIMIT)
 logging.basicConfig(level=logging.INFO, format='%(asctime)s | %(levelname)s | %(message)s')
 limiter = Limiter(key_func=get_remote_address)
 
-app = FastAPI()
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+api = FastAPI()
+api.state.limiter = limiter
+api.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-# --- CORS (КРИТИЧНО ДЛЯ COOKIES) ---
-app.add_middleware(
-    CORSMiddleware,
+# Wrap FastAPI so its unhandled 500 responses also carry CORS headers.
+app = CORSMiddleware(
+    api,
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
@@ -91,13 +91,13 @@ app.add_middleware(
 )
 
 # Подключаем роутеры
-app.include_router(analytics_router)
-app.include_router(auth_router)
-app.include_router(audit_router)
-app.include_router(templates_router)
+api.include_router(analytics_router)
+api.include_router(auth_router)
+api.include_router(audit_router)
+api.include_router(templates_router)
 
 # --- ИНИЦИАЛИЗАЦИЯ И ФОНОВЫЕ ЗАДАЧИ ---
-@app.on_event("startup")
+@api.on_event("startup")
 async def startup_event():
     # await init_db()
     asyncio.create_task(periodic_cleanup())
@@ -440,7 +440,7 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
                     except: pass
 
 # --- ENDPOINTS ---
-@app.get("/health")
+@api.get("/health")
 async def health_check(db: AsyncSession = Depends(get_db)):
     try:
         await db.execute(select(1))
@@ -449,7 +449,7 @@ async def health_check(db: AsyncSession = Depends(get_db)):
         await send_error_email("Health Check Failed", str(e))
         raise HTTPException(status_code=503, detail="Database Unhealthy")
 
-@app.get("/auth/token")
+@api.get("/auth/token")
 @limiter.limit("10/minute")
 async def get_upload_token(
     request: Request, 
@@ -464,7 +464,7 @@ async def get_upload_token(
     await db.commit()
     return {"token": new_token}
 
-@app.post("/upload")
+@api.post("/upload")
 @limiter.limit("5/minute")
 async def start_upload(
     request: Request,
@@ -482,7 +482,7 @@ async def start_upload(
         x_request_id, current_user, db, process_job,
     )
 
-@app.get("/status/{job_id}")
+@api.get("/status/{job_id}")
 @limiter.limit("60/minute")
 async def check_status(
     job_id: str,
@@ -514,7 +514,7 @@ async def check_status(
 
     return {"status": job.status, "result_text": text}
 
-@app.get("/jobs/history")
+@api.get("/jobs/history")
 async def get_jobs_history(
     request: Request,
     current_user: User = Depends(get_current_user),
@@ -549,7 +549,7 @@ async def get_jobs_history(
     return history
 
 
-@app.get("/jobs/latest")
+@api.get("/jobs/latest")
 async def get_latest_job(
     request: Request,
     current_user: User = Depends(get_current_user),

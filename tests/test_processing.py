@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from cryptography.fernet import Fernet
 from fastapi import Request, Response
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
@@ -19,8 +20,32 @@ with patch.dict(os.environ, {"ENCRYPTION_KEY": Fernet.generate_key().decode(),
                             "DEEPINFRA_API_KEY": "test-only", "GROQ_API_KEY": "test-only",
                             "FRONTEND_URL": "http://localhost"}):
     import main
-    from auth import delete_account
-    from database import Base, Job, User
+    from auth import delete_account, get_current_user
+    from database import Base, Job, User, get_db
+
+
+class ApiErrorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_template_delete_server_error_preserves_cors_headers(self):
+        database = SimpleNamespace(
+            scalar=AsyncMock(side_effect=RuntimeError("test database failure"))
+        )
+        origin = "https://app.dictum.kz"
+        with patch.dict(
+            main.api.dependency_overrides,
+            {get_current_user: lambda: User(id="doctor"), get_db: lambda: database},
+        ):
+            async with AsyncClient(
+                transport=ASGITransport(app=main.app, raise_app_exceptions=False),
+                base_url="https://api.dictum.kz",
+            ) as client:
+                response = await client.delete(
+                    "/templates/example", headers={"Origin": origin}
+                )
+
+        database.scalar.assert_awaited_once()
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.headers["Access-Control-Allow-Origin"], origin)
+        self.assertEqual(response.headers["Access-Control-Allow-Credentials"], "true")
 
 
 class ProcessingTests(unittest.IsolatedAsyncioTestCase):
