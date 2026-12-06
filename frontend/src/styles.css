@@ -223,6 +223,29 @@ button svg {
   text-decoration-color: var(--color-muted);
   text-underline-offset: 3px;
 }
+.legal-page {
+  width: min(100%, 800px);
+  margin: 0 auto;
+  padding: clamp(32px, 6vw, 72px) 24px;
+  overflow-wrap: anywhere;
+}
+.legal-page h1 {
+  font-size: clamp(22px, 4vw, 34px);
+  font-weight: 600;
+  line-height: 1.25;
+  margin-bottom: 28px;
+}
+.legal-page h2 {
+  font-size: clamp(16px, 2.4vw, 21px);
+  font-weight: 600;
+  letter-spacing: 0;
+  margin: 32px 0 14px;
+}
+.legal-page p {
+  font-size: 16px;
+  line-height: 1.65;
+  margin-bottom: 12px;
+}
 .form-error {
   font-size: 13px;
   line-height: 1.6;

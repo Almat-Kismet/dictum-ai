@@ -348,6 +348,75 @@ test("login layout, exact consent text, password visibility and keyboard", async
   ).toBeVisible();
 });
 
+test("login links open both public documents and preserve the form", async ({
+  page,
+  context,
+}) => {
+  await mockApi(page);
+  await context.route("**/api/**", (route) => route.abort());
+  await page.goto("/login");
+  const email = page.getByLabel("Email", { exact: true });
+  await email.fill("doctor@clinic.kz");
+
+  for (const { name, path, heading } of [
+    {
+      name: "Пользовательского соглашения",
+      path: "/user-agreement",
+      heading: /^ПОЛЬЗОВАТЕЛЬСКОЕ СОГЛАШЕНИЕ/,
+    },
+    {
+      name: "Политикой конфиденциальности",
+      path: "/privacy-policy",
+      heading: /^ПОЛИТИКА КОНФИДЕНЦИАЛЬНОСТИ/,
+    },
+  ]) {
+    const [documentPage] = await Promise.all([
+      context.waitForEvent("page"),
+      page.getByRole("link", { name }).click(),
+    ]);
+    await expect(documentPage).toHaveURL(path);
+    await documentPage.reload();
+    await expect(
+      documentPage.getByRole("heading", { level: 1, name: heading }),
+    ).toBeVisible();
+    await expect(
+      documentPage.getByText("ДАТА ВСТУПЛЕНИЯ В СИЛУ: 28.07.2026"),
+    ).toHaveCount(1);
+    await expect
+      .poll(() =>
+        documentPage.evaluate(() => document.documentElement.scrollWidth),
+      )
+      .toBeLessThanOrEqual(documentPage.viewportSize()!.width);
+    await documentPage.close();
+  }
+
+  await expect(page).toHaveURL("/login");
+  await expect(email).toHaveValue("doctor@clinic.kz");
+});
+
+test("settings links open the public legal documents", async ({
+  page,
+  context,
+}) => {
+  await mockApi(page, { authenticated: true });
+  await page.goto("/settings");
+
+  for (const [title, path] of [
+    ["Политика конфиденциальности", "/privacy-policy"],
+    ["Пользовательское соглашение", "/user-agreement"],
+  ]) {
+    const [documentPage] = await Promise.all([
+      context.waitForEvent("page"),
+      page.getByRole("link", { name: `Открыть: ${title}` }).click(),
+    ]);
+    await expect(documentPage).toHaveURL(path);
+    await expect(documentPage).toHaveTitle(`${title} · Dictum AI`);
+    await documentPage.close();
+  }
+
+  await expect(page).toHaveURL("/settings");
+});
+
 test("bootstrap network error does not pretend user logged out", async ({
   page,
 }) => {

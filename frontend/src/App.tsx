@@ -1,14 +1,31 @@
 import { useEffect, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "./auth/useAuth";
 import { AuthLayout } from "./components/AuthLayout";
 import { Icon } from "./components/Icon";
+import { legalDocuments } from "./legal/documents";
+import { LegalDocumentPage } from "./pages/LegalDocument";
 import { Login } from "./pages/Login";
 import { TwoFactor } from "./pages/TwoFactor";
 import { ChangePassword } from "./pages/ChangePassword";
 import { Workspace } from "./workspace/Workspace";
 
 export function App() {
+  return (
+    <Routes>
+      {Object.values(legalDocuments).map((document) => (
+        <Route
+          key={document.path}
+          path={document.path}
+          element={<LegalDocumentPage document={document} />}
+        />
+      ))}
+      <Route path="*" element={<SessionApp />} />
+    </Routes>
+  );
+}
+
+function SessionApp() {
   const { state, startChallenge, goToLogin, refresh, completeLogin, logout } =
     useAuth();
   const [notice, setNotice] = useState("");

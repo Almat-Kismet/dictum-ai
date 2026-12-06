@@ -1,21 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import type { FormEvent } from "react";
 import { api } from "../auth/api";
 import type { ActiveSession, ChallengeResponse } from "../auth/api";
 import { FormError, PasswordField, SubmitButton } from "../components/Fields";
 import { SessionList } from "../components/SessionList";
 import { useAction } from "../hooks/useAction";
+import { legalDocuments, legalEdition } from "../legal/documents";
 
-function LegalLink({ url, children }: { url?: string; children: ReactNode }) {
-  // Documents are supplied by the owner; don't invent legal text or dead links.
-  return url && /^https?:\/\//.test(url) ? (
-    <a href={url} target="_blank" rel="noopener noreferrer">
-      {children}
-    </a>
-  ) : (
-    <span className="legal-name">{children}</span>
-  );
-}
 export function Login({
   onChallenge,
   onComplete,
@@ -113,15 +104,14 @@ export function Login({
       </form>
       <p className="legal">
         Нажимая кнопку «Войти», вы принимаете условия{" "}
-        <LegalLink url={import.meta.env.VITE_TERMS_URL}>
+        <a href={legalDocuments.agreement.path} target="_blank" rel="noopener">
           Пользовательского соглашения
-        </LegalLink>{" "}
-        (v1.0 от 25.07.2026) и даете согласие на обработку данных в соответствии
-        с{" "}
-        <LegalLink url={import.meta.env.VITE_PRIVACY_URL}>
+        </a>{" "}
+        ({legalEdition}) и даете согласие на обработку данных в соответствии с{" "}
+        <a href={legalDocuments.privacy.path} target="_blank" rel="noopener">
           Политикой конфиденциальности
-        </LegalLink>{" "}
-        (v1.0 от 25.07.2026)
+        </a>{" "}
+        ({legalEdition})
       </p>
     </>
   );

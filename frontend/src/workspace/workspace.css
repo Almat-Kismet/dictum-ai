@@ -767,6 +767,9 @@
 .settings-document {
   justify-content: space-between;
 }
+.settings-document + .settings-document {
+  margin-top: 10px;
+}
 .settings-document strong {
   font-size: 13px;
   font-weight: 500;
@@ -775,12 +778,6 @@
   color: var(--color-muted);
   font-size: 11px;
   margin-top: 5px;
-}
-.settings-document small {
-  display: block;
-  color: var(--color-muted);
-  font-size: 11px;
-  margin-top: 7px;
 }
 .settings-document .button {
   font-size: 12px;

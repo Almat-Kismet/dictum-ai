@@ -4,6 +4,7 @@ import type { CurrentUser } from "../auth/api";
 import { FormError } from "../components/Fields";
 import { Icon } from "../components/Icon";
 import { useAction } from "../hooks/useAction";
+import { legalDocuments, legalEdition } from "../legal/documents";
 import { useRecording } from "../recording/RecordingContext";
 import { PageHeading } from "../workspace/components";
 
@@ -11,42 +12,6 @@ const subscriptionDate = new Intl.DateTimeFormat("ru-RU", {
   dateStyle: "long",
   timeZone: "Asia/Almaty",
 });
-
-function DocumentLink({ title, url }: { title: string; url?: string }) {
-  const available = url && /^https?:\/\//.test(url);
-  return (
-    <section className="settings-section">
-      <h2>{title}</h2>
-      <div className="settings-card settings-document">
-        <div>
-          <strong>
-            {title === "Privacy Policy"
-              ? "Политика конфиденциальности"
-              : "Пользовательское соглашение"}
-          </strong>
-          <p>v1.0 от 25.07.2026</p>
-          {!available && <small>Документ пока недоступен</small>}
-        </div>
-        {available ? (
-          <a
-            className="button button-secondary"
-            href={url}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Открыть
-            <Icon name="external" />
-          </a>
-        ) : (
-          <button className="button button-secondary" disabled>
-            Открыть
-            <Icon name="external" />
-          </button>
-        )}
-      </div>
-    </section>
-  );
-}
 
 export function Settings({
   user,
@@ -133,14 +98,27 @@ export function Settings({
           <Icon name="chevron" />
         </Link>
       </section>
-      <DocumentLink
-        title="Privacy Policy"
-        url={import.meta.env.VITE_PRIVACY_URL}
-      />
-      <DocumentLink
-        title="User Agreement"
-        url={import.meta.env.VITE_TERMS_URL}
-      />
+      <section className="settings-section">
+        <h2>Документы</h2>
+        {Object.values(legalDocuments).map(({ path, title }) => (
+          <div key={path} className="settings-card settings-document">
+            <div>
+              <strong>{title}</strong>
+              <p>{legalEdition}</p>
+            </div>
+            <a
+              className="button button-secondary"
+              href={path}
+              target="_blank"
+              rel="noopener"
+              aria-label={`Открыть: ${title}`}
+            >
+              Открыть
+              <Icon name="external" />
+            </a>
+          </div>
+        ))}
+      </section>
       <div className="settings-section">
         <FormError message={error} />
         <button

@@ -260,8 +260,6 @@ def launch() -> None:
             "API_PROXY_TARGET": f"http://127.0.0.1:{api_port}",
             "VITE_API_URL": "/api",
             "VITE_DEMO_MODE": "true",
-            "VITE_TERMS_URL": "",
-            "VITE_PRIVACY_URL": "",
         }
     )
     processes = []
