@@ -12,4 +12,14 @@ CREATE INDEX IF NOT EXISTS ix_trusted_browsers_user_id
 CREATE INDEX IF NOT EXISTS ix_trusted_browsers_last_login_at
     ON public.trusted_browsers (last_login_at);
 
+-- Production uses med_admin for the API. Other installations must grant these
+-- same privileges to the role configured in DATABASE_URL.
+DO $migration$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'med_admin') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON public.trusted_browsers TO med_admin;
+    END IF;
+END;
+$migration$;
+
 COMMIT;
