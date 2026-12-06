@@ -201,7 +201,7 @@ button svg {
   padding: 12px 18px;
   border: 0;
   background: var(--gradient-accent);
-  color: white;
+  color: #fffdf9;
   display: flex;
   align-items: center;
   justify-content: center;
