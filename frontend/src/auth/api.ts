@@ -11,6 +11,8 @@ export class ApiError extends Error {
 export interface CurrentUser {
   user_id: string;
   is_temporary_password: boolean;
+  email: string;
+  subscription_expires_at: string | null;
 }
 export interface ChallengeResponse {
   status: "2fa_required";
@@ -121,7 +123,12 @@ function normalizeChallenge(data: ChallengeWire): ChallengeResponse {
 }
 const isUser = (data: Record<string, unknown>) =>
   typeof data.user_id === "string" &&
-  typeof data.is_temporary_password === "boolean";
+  typeof data.is_temporary_password === "boolean" &&
+  typeof data.email === "string" &&
+  data.email.length > 0 &&
+  (data.subscription_expires_at === null ||
+    (typeof data.subscription_expires_at === "string" &&
+      Number.isFinite(Date.parse(data.subscription_expires_at))));
 const isVerification = (data: Record<string, unknown>) =>
   (data.status === undefined &&
     typeof data.access_token === "string" &&
@@ -144,6 +151,12 @@ const isVerification = (data: Record<string, unknown>) =>
 
 export const api = {
   me: () => request<CurrentUser>("/auth/me", {}, isUser),
+  deleteAccount: (userId: string) =>
+    request(
+      "/auth/me",
+      { method: "DELETE", headers: { "X-Expected-User-Id": userId } },
+      (data) => data.status === "account_deleted",
+    ),
   login: async (
     email: string,
     password: string,

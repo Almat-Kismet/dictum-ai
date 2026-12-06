@@ -71,6 +71,13 @@ async def accept_upload(
         if not size:
             raise HTTPException(400, "Аудиозапись пуста.")
 
+        # Account deletion takes the same lock before anonymizing existing jobs.
+        is_active = await db.scalar(
+            select(User.is_active).where(User.id == user_id).with_for_update()
+        )
+        if not is_active:
+            raise HTTPException(401, "Сессия истекла. Войдите заново.")
+
         consumed = await db.execute(delete(Token).where(
             Token.token == token, Token.created_at > datetime.utcnow() - timedelta(minutes=5)
         ).returning(Token.token))

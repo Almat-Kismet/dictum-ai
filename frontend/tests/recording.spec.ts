@@ -39,7 +39,12 @@ test.beforeEach(async ({ page }) => {
   });
   await page.route("**/api/auth/me", (route) =>
     route.fulfill({
-      json: { user_id: "doctor", is_temporary_password: false },
+      json: {
+        user_id: "doctor",
+        is_temporary_password: false,
+        email: "doctor@clinic.kz",
+        subscription_expires_at: null,
+      },
     }),
   );
   await page.route("**/api/auth/token", (route) =>
@@ -321,6 +326,52 @@ test("expired subscription preserves the recording for a manual retry", async ({
   await expect(
     page.getByRole("link", { name: "Открыть протокол приёма" }),
   ).toHaveCount(0);
+});
+
+test("account deletion clears the local backup of an unsent recording", async ({
+  page,
+}) => {
+  await page.route("**/api/auth/token", (route) =>
+    route.fulfill({ status: 402, json: { detail: "Expired" } }),
+  );
+  await page.route("**/api/auth/me", (route) =>
+    route.request().method() === "DELETE"
+      ? route.fulfill({ json: { status: "account_deleted" } })
+      : route.fallback(),
+  );
+  const backupExists = () =>
+    page.evaluate(
+      () =>
+        new Promise<boolean>((resolve, reject) => {
+          const open = indexedDB.open("DictumRecordings", 1);
+          open.onerror = () => reject(open.error);
+          open.onsuccess = () => {
+            const db = open.result;
+            const tx = db.transaction("pending", "readonly");
+            const count = tx.objectStore("pending").count("doctor");
+            tx.oncomplete = () => {
+              db.close();
+              resolve(count.result > 0);
+            };
+            tx.onerror = () => {
+              db.close();
+              reject(tx.error);
+            };
+          };
+        }),
+    );
+
+  await start(page, true);
+  await page.getByRole("button", { name: "Отправить", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Подписка неактивна");
+  expect(await backupExists()).toBe(true);
+  await page.getByRole("link", { name: "Настройки", exact: true }).click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page
+    .getByRole("button", { name: "Удалить аккаунт", exact: true })
+    .click();
+  await expect(page).toHaveURL("/login");
+  await expect.poll(backupExists).toBe(false);
 });
 
 test("unstructured report stays intact even when headings are hidden", async ({

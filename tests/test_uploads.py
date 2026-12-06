@@ -14,8 +14,9 @@ os.environ.setdefault("JWT_SECRET", "test-only-secret-never-use-in-production-12
 
 from fastapi import Depends, FastAPI, File, Form, Header, UploadFile, Request
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from starlette.datastructures import UploadFile as StarletteUploadFile
 from database import AuditLog, Base, Job, Token, User
 from uploads import accept_upload
 
@@ -108,3 +109,24 @@ class UploadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 400)
         response = await self.upload(token=token)
         self.assertEqual(response.status_code, 200, response.text)
+
+    async def test_deactivation_while_reading_audio_does_not_create_a_job(self):
+        token = await self.token()
+        read = StarletteUploadFile.read
+
+        async def deactivate_then_read(file, size=-1):
+            async with self.sessions() as db:
+                await db.execute(update(User).where(User.id == "doctor").values(is_active=False))
+                await db.commit()
+            return await read(file, size)
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("uploads.tempfile.tempdir", directory), \
+             patch.object(StarletteUploadFile, "read", deactivate_then_read):
+            response = await self.upload(token=token)
+            self.assertEqual(response.status_code, 401, response.text)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+        self.worker.assert_not_awaited()
+        async with self.sessions() as db:
+            self.assertIsNotNone(await db.get(Token, token))
+            self.assertEqual((await db.scalars(select(Job))).all(), [])

@@ -59,6 +59,7 @@ interface RecordingState extends State {
   resume: () => void;
   send: () => Promise<void>;
   discard: () => Promise<void>;
+  clearRecording: () => Promise<void>;
   reset: () => void;
   retry: () => void;
   analyser: AnalyserNode | null;
@@ -195,7 +196,8 @@ export function RecordingProvider({
       try {
         change({ label: "Отправляем аудиозапись", progress: 5 });
         const response = await recordingApi.upload(pending, controller.signal);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || stateRef.current.phase !== "uploading")
+          return;
         // Remember acceptance before deleting the backup, including on reload.
         rememberJob(userId, response.job_id);
         setPending(null);
@@ -364,14 +366,13 @@ export function RecordingProvider({
     }
   };
   const send = async () => {
-    if (
-      !["recording", "paused"].includes(stateRef.current.phase) ||
-      !capture.current
-    )
+    const current = capture.current;
+    if (!["recording", "paused"].includes(stateRef.current.phase) || !current)
       return;
     change({ phase: "stopping", message: "" });
     try {
-      const blob = await capture.current.finish();
+      const blob = await current.finish();
+      if (!mounted.current || capture.current !== current) return;
       capture.current = null;
       if (!blob.size)
         throw new Error("Запись пуста. Начните новую консультацию.");
@@ -393,7 +394,7 @@ export function RecordingProvider({
         message =
           "Не удалось создать резервную копию. Не закрывайте вкладку до окончания отправки.";
       }
-      if (!mounted.current) return;
+      if (!mounted.current || stateRef.current.phase !== "stopping") return;
       setPending(audio);
       change({
         phase: "uploading",
@@ -402,6 +403,7 @@ export function RecordingProvider({
         message,
       });
     } catch (error) {
+      if (stateRef.current.phase !== "stopping") return;
       change({
         phase: capture.current ? "paused" : "error",
         message: errorMessage(error),
@@ -417,7 +419,7 @@ export function RecordingProvider({
     setConsent(false);
     change(initial);
   };
-  const discard = async () => {
+  const clearRecording = async () => {
     capture.current?.dispose();
     capture.current = null;
     // Change phase synchronously to abort upload/poll effects before storage work.
@@ -426,6 +428,9 @@ export function RecordingProvider({
     setConsent(false);
     rememberJob(userId, null);
     await audioCache.clear(userId).catch(() => undefined);
+  };
+  const discard = async () => {
+    await clearRecording();
     void recordingApi.audit("audio_deleted_before_upload");
   };
   return (
@@ -439,6 +444,7 @@ export function RecordingProvider({
         pause,
         send,
         discard,
+        clearRecording,
         reset,
         analyser: capture.current?.analyser ?? null,
         canRetry: !!pending || !!state.jobId,

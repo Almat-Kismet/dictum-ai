@@ -1,6 +1,16 @@
 import { Link } from "react-router-dom";
+import { api, ApiError } from "../auth/api";
+import type { CurrentUser } from "../auth/api";
+import { FormError } from "../components/Fields";
 import { Icon } from "../components/Icon";
-import { DemoNote, PageHeading } from "../workspace/components";
+import { useAction } from "../hooks/useAction";
+import { useRecording } from "../recording/RecordingContext";
+import { PageHeading } from "../workspace/components";
+
+const subscriptionDate = new Intl.DateTimeFormat("ru-RU", {
+  dateStyle: "long",
+  timeZone: "Asia/Almaty",
+});
 
 function DocumentLink({ title, url }: { title: string; url?: string }) {
   const available = url && /^https?:\/\//.test(url);
@@ -38,7 +48,40 @@ function DocumentLink({ title, url }: { title: string; url?: string }) {
   );
 }
 
-export function Settings() {
+export function Settings({
+  user,
+  onSessionEnded,
+}: {
+  user: CurrentUser;
+  onSessionEnded: (reason: "account_deleted" | "expired") => void;
+}) {
+  const { busy, error, run } = useAction();
+  const { clearRecording } = useRecording();
+  const expiration = user.subscription_expires_at;
+
+  const deleteAccount = () => {
+    if (
+      !window.confirm(
+        `Удалить аккаунт ${user.email}? Доступ к аккаунту и результатам консультаций будет утрачен. Действие необратимо.`,
+      )
+    )
+      return;
+
+    void run(async () => {
+      try {
+        await api.deleteAccount(user.user_id);
+      } catch (cause) {
+        if (cause instanceof ApiError && cause.status === 401) {
+          onSessionEnded("expired");
+          return;
+        }
+        throw cause;
+      }
+      void clearRecording();
+      onSessionEnded("account_deleted");
+    });
+  };
+
   return (
     <div className="page-content settings-page">
       <PageHeading
@@ -52,10 +95,9 @@ export function Settings() {
             <Icon name="mail" />
           </span>
           <div className="settings-value">
-            <span>Email</span>
-            <strong>doctor@example.com</strong>
+            <span>Логин</span>
+            <strong>{user.email}</strong>
           </div>
-          <span className="field-demo-label">Пример</span>
         </div>
       </section>
       <section className="settings-section">
@@ -65,10 +107,17 @@ export function Settings() {
             <Icon name="calendar" />
           </span>
           <div className="settings-value">
-            <span>Истекает</span>
-            <strong>31 декабря 2026 г.</strong>
+            <span>Дата окончания</span>
+            <strong>
+              {expiration ? (
+                <time dateTime={expiration}>
+                  {subscriptionDate.format(new Date(expiration))}
+                </time>
+              ) : (
+                "Срок подписки не указан"
+              )}
+            </strong>
           </div>
-          <span className="field-demo-label">Пример</span>
         </div>
       </section>
       <section className="settings-section">
@@ -92,10 +141,17 @@ export function Settings() {
         title="User Agreement"
         url={import.meta.env.VITE_TERMS_URL}
       />
-      <DemoNote>
-        Email и срок подписки приведены для примера. Данные аккаунта пока не
-        подключены.
-      </DemoNote>
+      <div className="settings-section">
+        <FormError message={error} />
+        <button
+          type="button"
+          className="button button-delete"
+          disabled={busy}
+          onClick={deleteAccount}
+        >
+          {busy ? "Удаляем аккаунт…" : "Удалить аккаунт"}
+        </button>
+      </div>
     </div>
   );
 }

@@ -754,11 +754,6 @@
   font-size: 12px;
   color: var(--color-muted);
 }
-.field-demo-label {
-  font-size: 10px;
-  margin-left: auto;
-  color: var(--color-muted);
-}
 .settings-link > svg {
   margin-left: auto;
   width: 17px;
@@ -1257,9 +1252,6 @@
   }
   .settings-value > span {
     font-size: 11px;
-  }
-  .field-demo-label {
-    font-size: 9px;
   }
   .settings-document {
     align-items: flex-start;

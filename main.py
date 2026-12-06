@@ -265,17 +265,20 @@ async def transcribe_with_retry(filepath):
         )
         return transcription, "deepinfra"
 
-async def update_job_status(job_id: str, status: str, text: Optional[str] = None):
+async def update_job_status(job_id: str, status: str, text: Optional[str] = None) -> bool:
     async with AsyncSessionLocal() as session:
         try:
             encrypted_blob = None
             if text:
                 encrypted_blob = cipher_suite.encrypt(text.encode('utf-8'))
             
-            await session.execute(
-                update(Job).where(Job.job_id == job_id).values(status=status, encrypted_result=encrypted_blob)
+            result = await session.execute(
+                update(Job)
+                .where(Job.job_id == job_id, Job.status != "anonymized")
+                .values(status=status, encrypted_result=encrypted_blob)
             )
             await session.commit()
+            return result.rowcount > 0
         except Exception as e:
             await session.rollback() 
             logging.error(f"Database error in update_job_status for {job_id}: {type(e).__name__}")
@@ -292,12 +295,14 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
         
         try:
             error_stage = "validation"
-            await update_job_status(job_id, "processing_validation")
+            if not await update_job_status(job_id, "processing_validation"):
+                return
             
             file_size_mb = os.path.getsize(temp_file_path) / (1024 * 1024)
 
             error_stage = "compression"
-            await update_job_status(job_id, "processing_compression")
+            if not await update_job_status(job_id, "processing_compression"):
+                return
             final_file = await compress_audio(temp_file_path)
             files_to_cleanup.add(final_file)
             duration = await audio_duration(final_file)
@@ -305,13 +310,15 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
                 raise ValueError("Audio exceeds one hour")
 
             error_stage = "transcription"
-            await update_job_status(job_id, "processing_transcription")
+            if not await update_job_status(job_id, "processing_transcription"):
+                return
             t0 = time.perf_counter()
             transcription, used_provider = await transcribe_with_retry(final_file)
             t_transcribe = (time.perf_counter() - t0) * 1000 
 
             error_stage = "llm_processing"
-            await update_job_status(job_id, "processing_llm")
+            if not await update_job_status(job_id, "processing_llm"):
+                return
             t0 = time.perf_counter()
             
             response = await openai_client.chat.completions.create(
@@ -363,7 +370,8 @@ async def process_job(job_id: str, temp_file_path: str, user_instruction: str, u
             final_text = prepare_report(response.choices[0].message.content)
 
             error_stage = "saving"
-            await update_job_status(job_id, "done", final_text)
+            if not await update_job_status(job_id, "done", final_text):
+                return
             result_saved = True
 
             total_time_ms = (time.perf_counter() - t_start) * 1000

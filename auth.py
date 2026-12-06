@@ -5,12 +5,12 @@ import re
 import secrets
 import smtplib
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Form, Header, HTTPException, Request, Response
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -27,7 +27,6 @@ from database import (
     TrustedBrowser,
     User,
     UserSession,
-    create_audit_log,
     get_db,
 )
 from settings import ALLOWED_ORIGINS, COOKIE_DOMAIN, COOKIE_SECURE
@@ -719,10 +718,17 @@ async def logout(
 
 @auth_router.get("/me")
 async def get_me(current_user: User = Depends(get_authenticated_user)):
+    expiration = current_user.subscription_expires_at
     return {
         "status": "authenticated",
         "user_id": str(current_user.id),
         "is_temporary_password": current_user.is_temporary_password,
+        "email": current_user.email,
+        "subscription_expires_at": (
+            expiration.replace(tzinfo=timezone.utc).isoformat()
+            if expiration is not None
+            else None
+        ),
     }
 
 
@@ -732,22 +738,28 @@ async def delete_account(
     response: Response,
     current_user: User = Depends(get_authenticated_user),
     db: AsyncSession = Depends(get_db),
+    expected_user_id: Optional[str] = Header(None, alias="X-Expected-User-Id"),
 ):
-    await db.execute(
-        select(User.id).where(User.id == current_user.id).with_for_update()
+    user_id = current_user.id
+    if expected_user_id is not None and expected_user_id != user_id:
+        raise HTTPException(409, "Аккаунт в текущей сессии изменился. Обновите страницу.")
+    is_active = await db.scalar(
+        select(User.is_active).where(User.id == user_id).with_for_update()
     )
+    if not is_active:
+        raise HTTPException(401, "Сессия истекла. Войдите заново.")
     await db.execute(
         update(Job)
-        .where(Job.user_id == current_user.id)
+        .where(Job.user_id == user_id)
         .values(encrypted_result=None, status="anonymized")
     )
-    await db.execute(delete(UserSession).where(UserSession.user_id == current_user.id))
+    await db.execute(delete(UserSession).where(UserSession.user_id == user_id))
     await db.execute(
-        delete(TrustedBrowser).where(TrustedBrowser.user_id == current_user.id)
+        delete(TrustedBrowser).where(TrustedBrowser.user_id == user_id)
     )
     await db.execute(
         update(User)
-        .where(User.id == current_user.id)
+        .where(User.id == user_id)
         .values(
             full_name="Удаленный пользователь",
             phone_number=None,
@@ -756,8 +768,8 @@ async def delete_account(
             email=f"deleted_{uuid.uuid4()}@deleted.dictum.kz",
         )
     )
+    add_audit(db, request, user_id, "account_deleted")
     await db.commit()
-    await create_audit_log(db, request, str(current_user.id), "account_deleted")
     clear_auth_cookie(response)
-    clear_trusted_browser_cookie(response, current_user.id)
+    clear_trusted_browser_cookie(response, user_id)
     return {"status": "account_deleted"}

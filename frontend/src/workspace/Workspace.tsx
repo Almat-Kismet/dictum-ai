@@ -10,6 +10,7 @@ import {
 import { Brand, Icon } from "../components/Icon";
 import type { IconName } from "../components/Icon";
 import { FormError } from "../components/Fields";
+import type { CurrentUser } from "../auth/api";
 import { useAction } from "../hooks/useAction";
 import { Home } from "../pages/Home";
 import { History } from "../pages/History";
@@ -131,20 +132,25 @@ function WorkspaceLayout({ onLogout }: { onLogout: () => Promise<void> }) {
 
 export function Workspace({
   onLogout,
-  userId,
+  onSessionEnded,
+  user,
 }: {
   onLogout: () => Promise<void>;
-  userId: string;
+  onSessionEnded: (reason: "account_deleted" | "expired") => void;
+  user: CurrentUser;
 }) {
   return (
-    <TemplateProvider key={userId}>
-      <RecordingProvider userId={userId}>
+    <TemplateProvider key={user.user_id}>
+      <RecordingProvider userId={user.user_id}>
         <Routes>
           <Route element={<WorkspaceLayout onLogout={onLogout} />}>
             <Route index element={<Home />} />
             <Route path="history" element={<History />} />
             <Route path="history/:id" element={<RecordingDetail />} />
-            <Route path="settings" element={<Settings />} />
+            <Route
+              path="settings"
+              element={<Settings user={user} onSessionEnded={onSessionEnded} />}
+            />
             <Route path="settings/templates" element={<Templates />} />
             <Route
               path="settings/templates/new"

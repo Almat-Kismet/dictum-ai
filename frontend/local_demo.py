@@ -125,11 +125,17 @@ def serve(port: int, origin: str) -> None:
             Path(path).unlink(missing_ok=True)
             for status in ("processing_validation", "processing_compression", "processing_transcription", "processing_llm", "done"):
                 await asyncio.sleep(1)
+                async with AsyncSessionLocal() as db:
+                    result = await db.execute(
+                        update(Job)
+                        .where(Job.job_id == job_id, Job.status != "anonymized")
+                        .values(status=status)
+                    )
+                    await db.commit()
+                if not result.rowcount:
+                    return
                 if status == "done":
                     results[job_id] = "Жалобы\nДемонстрационный протокол. Распознавание аудио не выполнялось.\n\nРекомендации\nВ рабочем режиме здесь будет результат обработки консультации.\n\n* Сгенерировано ИИ. Требуется проверка врачом."
-                async with AsyncSessionLocal() as db:
-                    await db.execute(update(Job).where(Job.job_id == job_id).values(status=status))
-                    await db.commit()
         finally:
             Path(path).unlink(missing_ok=True)
 

@@ -1,4 +1,5 @@
 """Processing failures must not report success or erase an already saved report."""
+import asyncio
 import os
 import json
 import tempfile
@@ -8,6 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from cryptography.fernet import Fernet
+from fastapi import Request, Response
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 os.environ.setdefault("JWT_SECRET", "test-only-secret-never-use-in-production-123456789")
@@ -16,6 +19,8 @@ with patch.dict(os.environ, {"ENCRYPTION_KEY": Fernet.generate_key().decode(),
                             "DEEPINFRA_API_KEY": "test-only", "GROQ_API_KEY": "test-only",
                             "FRONTEND_URL": "http://localhost"}):
     import main
+    from auth import delete_account
+    from database import Base, Job, User
 
 
 class ProcessingTests(unittest.IsolatedAsyncioTestCase):
@@ -23,7 +28,7 @@ class ProcessingTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.NamedTemporaryFile(delete=False) as file:
             file.write(b"test-only")
             path = file.name
-        status = AsyncMock()
+        status = AsyncMock(return_value=True)
         transcribe = AsyncMock()
         try:
             with patch.object(main, "update_job_status", status), \
@@ -45,7 +50,7 @@ class ProcessingTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.NamedTemporaryFile(delete=False) as file:
             file.write(b"test-only")
             path = file.name
-        status = AsyncMock()
+        status = AsyncMock(return_value=True)
         response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
             content=json.dumps({"sections": [{"title": "Custom heading", "content": "Test report"}]})
         ))])
@@ -78,6 +83,59 @@ class ProcessingTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RuntimeError):
                 await main.update_job_status("job", "done", "Test report")
             db.rollback.assert_awaited_once()
+
+    async def test_deletion_during_processing_prevents_a_late_result(self):
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        self.addAsyncCleanup(engine.dispose)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with sessions() as db:
+            db.add(User(id="doctor", email="doctor@clinic.kz", full_name="Test", hashed_password="unused"))
+            db.add(Job(job_id="job", user_id="doctor", status="processing_upload"))
+            await db.commit()
+
+        processing = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def complete_report(**kwargs):
+            processing.set()
+            await resume.wait()
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(
+                content=json.dumps({"sections": [{"title": "Test", "content": "Test report"}]})
+            ))])
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "audio.webm"
+            path.write_bytes(b"test-only")
+            with patch.object(main, "AsyncSessionLocal", sessions), \
+                 patch.object(main, "compress_audio", AsyncMock(return_value=str(path))), \
+                 patch.object(main, "audio_duration", AsyncMock(return_value=10)), \
+                 patch.object(main, "transcribe_with_retry", AsyncMock(return_value=(SimpleNamespace(text="Test"), "test"))), \
+                 patch.object(main.openai_client.chat.completions, "create", complete_report), \
+                 patch.object(main, "track_scribe_success", AsyncMock()) as track_success:
+                task = asyncio.create_task(main.process_job("job", str(path), "prompt", "doctor"))
+                try:
+                    await asyncio.wait_for(processing.wait(), timeout=5)
+                    async with sessions() as db:
+                        current_user = await db.get(User, "doctor")
+                        await delete_account(
+                            Request({"type": "http", "headers": []}),
+                            Response(),
+                            current_user,
+                            db,
+                            "doctor",
+                        )
+                finally:
+                    resume.set()
+                    await task
+                track_success.assert_not_awaited()
+                self.assertFalse(path.exists())
+
+        async with sessions() as db:
+            job = await db.get(Job, "job")
+            self.assertEqual(job.status, "anonymized")
+            self.assertIsNone(job.encrypted_result)
 
 
 class ReportContractTests(unittest.TestCase):

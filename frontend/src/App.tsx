@@ -38,8 +38,16 @@ export function App() {
     return (
       <Workspace
         key={state.user.user_id}
-        userId={state.user.user_id}
+        user={state.user}
         onLogout={logout}
+        onSessionEnded={(reason) => {
+          setNotice(
+            reason === "account_deleted"
+              ? "Аккаунт удалён"
+              : "Сессия истекла. Войдите заново.",
+          );
+          goToLogin();
+        }}
       />
     );
   return (
@@ -73,7 +81,10 @@ export function App() {
             </div>
           )}
           <Login
-            onComplete={completeLogin}
+            onComplete={() => {
+              setNotice("");
+              return completeLogin();
+            }}
             onChallenge={(data, email) => {
               setNotice("");
               startChallenge(data, email);

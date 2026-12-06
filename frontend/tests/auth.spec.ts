@@ -37,7 +37,12 @@ async function mockApi(
       return route.fulfill({
         status: authenticated ? 200 : 401,
         json: authenticated
-          ? { user_id: "doctor", is_temporary_password: temporary }
+          ? {
+              user_id: "doctor",
+              is_temporary_password: temporary,
+              email: "doctor@clinic.kz",
+              subscription_expires_at: null,
+            }
           : { detail: "Not authenticated" },
       });
     if (path.endsWith("/login")) {

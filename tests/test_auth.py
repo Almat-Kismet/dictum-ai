@@ -22,6 +22,7 @@ from database import (  # noqa: E402
     AuditLog,
     AuthCode,
     Base,
+    Job,
     LoginAttempt,
     TrustedBrowser,
     User,
@@ -141,6 +142,77 @@ class AuthTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 class AuthTests(AuthTestCase):
+    async def test_me_returns_the_current_account_and_utc_expiration(self):
+        expiration = datetime(2026, 11, 29, 21, 15)
+        async with self.sessions() as db:
+            user = await db.get(User, "doctor")
+            user.subscription_expires_at = expiration
+            await db.commit()
+
+        await self.verify(await self.login())
+        self.assertEqual((await self.client.get("/auth/me")).json(), {
+            "status": "authenticated",
+            "user_id": "doctor",
+            "is_temporary_password": False,
+            "email": "doctor@clinic.kz",
+            "subscription_expires_at": "2026-11-29T21:15:00+00:00",
+        })
+
+        login = await self.browser_login(email="other@clinic.kz")
+        await self.verify(login.json()["pre_auth_token"])
+        profile = (await self.client.get("/auth/me")).json()
+        self.assertEqual(profile["email"], "other@clinic.kz")
+        self.assertIsNone(profile["subscription_expires_at"])
+
+    async def test_delete_account_checks_displayed_user_and_anonymizes_only_that_account(self):
+        self.assertEqual((await self.client.delete("/auth/me")).status_code, 401)
+        verified = await self.remember_browser()
+        await self.add_session("second-device")
+        await self.add_session("other-session", user_id="other")
+        async with self.sessions() as db:
+            user = await db.get(User, "doctor")
+            user.phone_number = "123456"
+            user.specialization = "Test specialty"
+            db.add_all([
+                Job(job_id="own", user_id="doctor", status="done", encrypted_result=b"report"),
+                Job(job_id="other", user_id="other", status="done", encrypted_result=b"other"),
+            ])
+            await db.commit()
+
+        response = await self.client.delete("/auth/me", headers={"X-Expected-User-Id": "other"})
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual((await self.client.get("/auth/me")).json()["user_id"], "doctor")
+
+        response = await self.client.delete("/auth/me", headers={"X-Expected-User-Id": "doctor"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"status": "account_deleted"})
+        self.assertNotIn("access_token", self.client.cookies)
+        self.assertNotIn(auth.trusted_browser_cookie_name("doctor"), self.client.cookies)
+        bearer = {"Authorization": f"Bearer {verified.json()['access_token']}"}
+        self.assertEqual((await self.client.get("/auth/me", headers=bearer)).status_code, 401)
+
+        async with self.sessions() as db:
+            user = await db.get(User, "doctor")
+            self.assertFalse(user.is_active)
+            self.assertTrue(user.email.endswith("@deleted.dictum.kz"))
+            self.assertEqual(user.full_name, "Удаленный пользователь")
+            self.assertIsNone(user.phone_number)
+            self.assertIsNone(user.specialization)
+            self.assertTrue((await db.get(User, "other")).is_active)
+            own = await db.get(Job, "own")
+            self.assertEqual(own.status, "anonymized")
+            self.assertIsNone(own.encrypted_result)
+            self.assertEqual((await db.get(Job, "other")).encrypted_result, b"other")
+            self.assertEqual((await db.scalars(select(UserSession.id))).all(), ["other-session"])
+            self.assertEqual((await db.scalars(select(TrustedBrowser))).all(), [])
+            deleted = select(AuditLog.user_id).where(AuditLog.action == "account_deleted")
+            self.assertEqual((await db.scalars(deleted)).all(), ["doctor"])
+
+    async def test_legacy_account_deletion_does_not_require_a_header(self):
+        await self.verify(await self.login())
+        response = await self.client.delete("/auth/me")
+        self.assertEqual(response.json(), {"status": "account_deleted"})
+
     async def test_trusted_browser_requires_password_and_remembers_after_logout(self):
         verified = await self.remember_browser()
         name = auth.trusted_browser_cookie_name("doctor")

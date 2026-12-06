@@ -190,7 +190,12 @@ test("invalid JSON sections preserve the entire original report", () => {
 async function authenticate(page: Page) {
   await page.route("**/api/auth/me", (route) =>
     route.fulfill({
-      json: { user_id: "demo-doctor", is_temporary_password: false },
+      json: {
+        user_id: "demo-doctor",
+        is_temporary_password: false,
+        email: "doctor@clinic.kz",
+        subscription_expires_at: null,
+      },
     }),
   );
 }
@@ -426,6 +431,130 @@ test("templates persist on the server across edits, reload and direct links", as
   ).toHaveValue("Жалобы и рекомендации. Только факты из записи.");
 });
 
+test("settings show the signed-in email and the past expiration date in Almaty", async ({
+  page,
+}) => {
+  const expiration = "2024-11-29T21:15:00+00:00";
+  await page.route("**/api/auth/me", (route) =>
+    route.fulfill({
+      json: {
+        user_id: "doctor-custom",
+        is_temporary_password: false,
+        email: "actual-login@clinic.kz",
+        subscription_expires_at: expiration,
+      },
+    }),
+  );
+  await page.goto("/settings");
+  await expect(
+    page.getByText("actual-login@clinic.kz", { exact: true }),
+  ).toBeVisible();
+  const date = page.locator("time");
+  await expect(date).toContainText("30 ноября 2024");
+  await expect(date).toHaveAttribute("datetime", expiration);
+  await expect(page.getByText("Пример", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("main").getByRole("button").last()).toHaveText(
+    "Удалить аккаунт",
+  );
+});
+
+test("account deletion can be cancelled, retried and confirmed", async ({
+  page,
+}) => {
+  const expectedAccounts: (string | undefined)[] = [];
+  let accountDeleted = false;
+  let completeDelete!: () => void;
+  const pendingDelete = new Promise<void>((resolve) => {
+    completeDelete = resolve;
+  });
+  await page.route("**/api/auth/me", async (route) => {
+    if (route.request().method() === "GET") {
+      if (accountDeleted)
+        return route.fulfill({ status: 401, json: { detail: "Unauthorized" } });
+      return route.fallback();
+    }
+    expectedAccounts.push(route.request().headers()["x-expected-user-id"]);
+    if (expectedAccounts.length === 1)
+      return route.fulfill({
+        status: 503,
+        json: { detail: "Попробуйте позже" },
+      });
+    await pendingDelete;
+    accountDeleted = true;
+    return route.fulfill({ json: { status: "account_deleted" } });
+  });
+  await page.goto("/settings");
+  await expect(
+    page.getByText("Срок подписки не указан", { exact: true }),
+  ).toBeVisible();
+  const deleteButton = page.getByRole("button", {
+    name: "Удалить аккаунт",
+    exact: true,
+  });
+  const dialog = page.waitForEvent("dialog");
+  const click = deleteButton.click();
+  const confirmation = await dialog;
+  expect(confirmation.message()).toContain("doctor@clinic.kz");
+  await confirmation.dismiss();
+  await click;
+  expect(expectedAccounts).toEqual([]);
+  await expect(deleteButton).toBeEnabled();
+
+  await page.evaluate(() => {
+    sessionStorage.setItem("dictum.job.demo-doctor", "job-1");
+    sessionStorage.setItem("dictum.job.other-doctor", "job-2");
+  });
+  page.once("dialog", (value) => value.accept());
+  await deleteButton.click();
+  await expect(page.getByRole("alert")).toHaveText("Попробуйте позже");
+  await expect(deleteButton).toBeEnabled();
+  await expect(page).toHaveURL("/settings");
+
+  page.once("dialog", (value) => value.accept());
+  await deleteButton.click();
+  try {
+    await expect(
+      page.getByRole("button", { name: "Удаляем аккаунт…" }),
+    ).toBeDisabled();
+    await expect
+      .poll(() => expectedAccounts)
+      .toEqual(["demo-doctor", "demo-doctor"]);
+  } finally {
+    completeDelete();
+  }
+  await expect(page).toHaveURL("/login");
+  await expect(page.getByRole("status")).toHaveText("Аккаунт удалён");
+  expect(
+    await page.evaluate(() => sessionStorage.getItem("dictum.job.demo-doctor")),
+  ).toBeNull();
+  expect(
+    await page.evaluate(() =>
+      sessionStorage.getItem("dictum.job.other-doctor"),
+    ),
+  ).toBe("job-2");
+  await page.goto("/settings");
+  await expect(page).toHaveURL("/login");
+});
+
+test("a session that expires before account deletion returns to login", async ({
+  page,
+}) => {
+  await page.route("**/api/auth/me", (route) =>
+    route.request().method() === "DELETE"
+      ? route.fulfill({ status: 401, json: { detail: "Unauthorized" } })
+      : route.fallback(),
+  );
+  await page.goto("/settings");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page
+    .getByRole("button", { name: "Удалить аккаунт", exact: true })
+    .click();
+  await expect(page).toHaveURL("/login");
+  await expect(page.getByRole("status")).toHaveText(
+    "Сессия истекла. Войдите заново.",
+  );
+});
+
 test("missing, processing and error screens provide a way back", async ({
   page,
 }) => {
@@ -544,7 +673,12 @@ test("direct links cannot bypass login or mandatory password change", async ({
   ).toBeVisible();
   await page.route("**/api/auth/me", (route) =>
     route.fulfill({
-      json: { user_id: "demo-doctor", is_temporary_password: true },
+      json: {
+        user_id: "demo-doctor",
+        is_temporary_password: true,
+        email: "doctor@clinic.kz",
+        subscription_expires_at: null,
+      },
     }),
   );
   await page.goto("/settings/templates/new");

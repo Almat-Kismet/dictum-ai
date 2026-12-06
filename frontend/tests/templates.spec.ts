@@ -4,7 +4,12 @@ import { exampleTemplate, mockTemplates } from "./templates-api";
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/auth/me", (route) =>
     route.fulfill({
-      json: { user_id: "doctor", is_temporary_password: false },
+      json: {
+        user_id: "doctor",
+        is_temporary_password: false,
+        email: "doctor@clinic.kz",
+        subscription_expires_at: null,
+      },
     }),
   );
   await mockTemplates(page);
@@ -152,7 +157,12 @@ test("switching accounts clears the previous account's templates", async ({
   let userId = "first";
   await page.route("**/api/auth/me", (route) =>
     route.fulfill({
-      json: { user_id: userId, is_temporary_password: false },
+      json: {
+        user_id: userId,
+        is_temporary_password: false,
+        email: `${userId}@clinic.kz`,
+        subscription_expires_at: null,
+      },
     }),
   );
   await page.route("**/api/templates", (route) =>
