@@ -8,9 +8,48 @@ import { formatDate } from "../workspace/demo";
 import { EmptyState, PageHeading } from "../workspace/components";
 import { CopyButton } from "../workspace/CopyButton";
 import { defaultOutputOptions } from "../workspace/report";
+import type { OutputOptions } from "../workspace/report";
 
-function ReportView({ recording }: { recording: Recording }) {
-  const [options, setOptions] = useState(defaultOutputOptions);
+function readOutputOptions(storageKey: string): OutputOptions {
+  try {
+    const saved: Partial<OutputOptions> | null = JSON.parse(
+      window.localStorage.getItem(storageKey) ?? "null",
+    );
+    if (
+      typeof saved?.headings === "boolean" &&
+      typeof saved.bold === "boolean" &&
+      typeof saved.separate === "boolean"
+    )
+      return {
+        headings: saved.headings,
+        bold: saved.bold,
+        separate: saved.separate,
+      };
+  } catch {
+    // The browser storage may be unavailable or contain an invalid value.
+  }
+  return defaultOutputOptions;
+}
+
+function ReportView({
+  recording,
+  userId,
+}: {
+  recording: Recording;
+  userId: string;
+}) {
+  const storageKey = `dictum.report-output.${userId}`;
+  const [options, setOptions] = useState(() => readOutputOptions(storageKey));
+  const updateOptions = (change: Partial<OutputOptions>) => {
+    const next = { ...options, ...change };
+    setOptions(next);
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // Formatting remains usable for the open report.
+    }
+  };
+
   return (
     <>
       <div className="report-layout">
@@ -64,7 +103,7 @@ function ReportView({ recording }: { recording: Recording }) {
                 type="checkbox"
                 checked={options.headings}
                 onChange={(event) =>
-                  setOptions({ ...options, headings: event.target.checked })
+                  updateOptions({ headings: event.target.checked })
                 }
               />
             </label>
@@ -84,7 +123,7 @@ function ReportView({ recording }: { recording: Recording }) {
                 disabled={!options.headings}
                 checked={options.headings && options.bold}
                 onChange={(event) =>
-                  setOptions({ ...options, bold: event.target.checked })
+                  updateOptions({ bold: event.target.checked })
                 }
               />
             </label>
@@ -97,7 +136,7 @@ function ReportView({ recording }: { recording: Recording }) {
                 type="checkbox"
                 checked={options.separate}
                 onChange={(event) =>
-                  setOptions({ ...options, separate: event.target.checked })
+                  updateOptions({ separate: event.target.checked })
                 }
               />
             </label>
@@ -120,7 +159,7 @@ function ReportView({ recording }: { recording: Recording }) {
   );
 }
 
-export function RecordingDetail() {
+export function RecordingDetail({ userId }: { userId: string }) {
   const { id } = useParams();
   const { recordings, loading, error, refresh } = useJobs(id);
   const recording = recordings.find((item) => item.id === id);
@@ -169,7 +208,7 @@ export function RecordingDetail() {
           action="К истории"
         />
       ) : (
-        <ReportView key={recording.id} recording={recording} />
+        <ReportView key={recording.id} recording={recording} userId={userId} />
       )}
     </div>
   );

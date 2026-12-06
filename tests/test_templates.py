@@ -80,11 +80,30 @@ class TemplateTests(AuthTestCase):
                 f"/templates/{template_id}", json={"name": "Чужой", "prompt": "Текст"}
             )
             self.assertEqual(result.status_code, 404)
+            result = await self.client.delete(f"/templates/{template_id}")
+            self.assertEqual(result.status_code, 404)
         result = await self.client.post(
             "/templates",
             json={"name": "Название", "prompt": "Текст", "user_id": "other"},
         )
         self.assertEqual(result.status_code, 422)
+
+    async def test_delete_own_template_persists(self):
+        (template,) = (await self.client.get("/templates")).json()
+        path = f"/templates/{template['id']}"
+        blocked = await self.client.delete(
+            path, headers={"Origin": "https://untrusted.example"}
+        )
+        self.assertEqual(blocked.status_code, 403)
+        result = await self.client.delete(path)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json(), {"status": "template_deleted"})
+        self.assertEqual((await self.client.get(path)).status_code, 404)
+        self.assertEqual((await self.client.delete(path)).status_code, 404)
+        self.assertEqual((await self.client.get("/templates")).json(), [])
+        async with self.sessions() as db:
+            (remaining,) = (await db.scalars(select(UserTemplate))).all()
+            self.assertEqual(remaining.user_id, "other")
 
     async def test_validation_and_limits_apply_to_create_and_update(self):
         template_id = (await self.client.get("/templates")).json()[0]["id"]

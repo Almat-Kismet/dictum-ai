@@ -47,4 +47,10 @@ export const templatesApi = {
       },
       isTemplate,
     ),
+  remove: (id: string) =>
+    request(
+      `/templates/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+      (data) => data.status === "template_deleted",
+    ),
 };

@@ -105,7 +105,7 @@ function WorkspaceLayout({ onLogout }: { onLogout: () => Promise<void> }) {
           <span className="sidebar-mark">
             <Icon name="wave" />
           </span>
-          <small>© {new Date().getFullYear()} Dictum</small>
+          <small>© {new Date().getFullYear()} Dictum AI</small>
         </div>
       </aside>
       <main
@@ -146,7 +146,10 @@ export function Workspace({
           <Route element={<WorkspaceLayout onLogout={onLogout} />}>
             <Route index element={<Home />} />
             <Route path="history" element={<History />} />
-            <Route path="history/:id" element={<RecordingDetail />} />
+            <Route
+              path="history/:id"
+              element={<RecordingDetail userId={user.user_id} />}
+            />
             <Route
               path="settings"
               element={<Settings user={user} onSessionEnded={onSessionEnded} />}

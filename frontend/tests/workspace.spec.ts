@@ -299,6 +299,42 @@ test("output switches update preview and section copy controls immediately", asy
   ).toBeVisible();
 });
 
+test("the last output format follows the account across consultations and reloads", async ({
+  page,
+}) => {
+  const headings = page.getByRole("checkbox", { name: /^С заголовками/ });
+  const bold = page.getByRole("checkbox", { name: /Жирные заголовки/ });
+  const separate = page.getByRole("checkbox", { name: /По отдельности/ });
+  await page.goto("/history/consultation-1");
+  await bold.uncheck();
+  await headings.uncheck();
+  await separate.check();
+
+  await page.goto("/history/consultation-2");
+  await expect(headings).not.toBeChecked();
+  await expect(separate).toBeChecked();
+  await headings.check();
+  await expect(bold).not.toBeChecked();
+  await page.reload();
+  await expect(headings).toBeChecked();
+  await expect(bold).not.toBeChecked();
+  await expect(separate).toBeChecked();
+
+  await page.route("**/api/auth/me", (route) =>
+    route.fulfill({
+      json: {
+        user_id: "other-doctor",
+        is_temporary_password: false,
+        email: "other@clinic.kz",
+        subscription_expires_at: null,
+      },
+    }),
+  );
+  await page.reload();
+  await expect(bold).toBeChecked();
+  await expect(separate).not.toBeChecked();
+});
+
 test("copy sends formatted and plain text, respects headings and section boundaries", async ({
   page,
 }) => {

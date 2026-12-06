@@ -16,6 +16,7 @@ interface TemplateState {
   error: string;
   reload: () => void;
   saveTemplate: (input: TemplateInput, id?: string) => Promise<void>;
+  deleteTemplate: (id: string) => Promise<void>;
 }
 
 const TemplateContext = createContext<TemplateState | null>(null);
@@ -67,9 +68,22 @@ export function TemplateProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const deleteTemplate = async (id: string) => {
+    await templatesApi.remove(id);
+    if (mounted.current)
+      setTemplates((current) => current.filter((item) => item.id !== id));
+  };
+
   return (
     <TemplateContext.Provider
-      value={{ templates, loading, error, reload, saveTemplate }}
+      value={{
+        templates,
+        loading,
+        error,
+        reload,
+        saveTemplate,
+        deleteTemplate,
+      }}
     >
       {children}
     </TemplateContext.Provider>

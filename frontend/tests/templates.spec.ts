@@ -55,6 +55,28 @@ test("a deep link waits for loading instead of showing a false missing template"
   ).toHaveValue(exampleTemplate.name);
 });
 
+test("an existing template can be deleted after confirmation", async ({
+  page,
+}) => {
+  const path = `/settings/templates/${exampleTemplate.id}`;
+  await page.goto(path);
+  const remove = page.getByRole("button", { name: "Удалить шаблон" });
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await remove.click();
+  await expect(page).toHaveURL(path);
+  await expect(remove).toBeEnabled();
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await remove.click();
+  await expect(page).toHaveURL("/settings/templates");
+  await expect(page.getByText("Шаблонов пока нет")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("Шаблонов пока нет")).toBeVisible();
+  await page.goto("/settings/templates/new");
+  await expect(page.getByRole("button", { name: "Сохранить" })).toBeVisible();
+  await expect(remove).toHaveCount(0);
+});
+
 test("load failures block capture and can be retried without choosing a hidden fallback", async ({
   page,
 }) => {

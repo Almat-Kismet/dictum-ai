@@ -11,7 +11,7 @@ export function AuthLayout({ children }: { children: ReactNode }) {
         <div className="form-content">{children}</div>
       </main>
       <footer className="form-footer">
-        © {new Date().getFullYear()} Dictum
+        © {new Date().getFullYear()} Dictum AI
       </footer>
     </div>
   );

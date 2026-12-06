@@ -25,6 +25,15 @@ export async function mockTemplates(page: Page, initial = [exampleTemplate]) {
         ? route.fulfill({ json: records[index] })
         : route.fulfill({ status: 404, json: { detail: "Шаблон не найден" } });
     }
+    if (request.method() === "DELETE") {
+      if (index < 0)
+        return route.fulfill({
+          status: 404,
+          json: { detail: "Шаблон не найден" },
+        });
+      records.splice(index, 1);
+      return route.fulfill({ json: { status: "template_deleted" } });
+    }
     if (request.method() === "PUT" && index < 0)
       return route.fulfill({
         status: 404,

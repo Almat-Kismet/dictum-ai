@@ -12,7 +12,8 @@ function Editor({ template }: { template?: Template }) {
   const [name, setName] = useState(template?.name || "Без названия");
   const [prompt, setPrompt] = useState(template?.prompt || "");
   const { busy, error, run, setError } = useAction();
-  const { saveTemplate } = useTemplates();
+  const { saveTemplate, deleteTemplate } = useTemplates();
+  const [action, setAction] = useState<"save" | "delete">("save");
   const navigate = useNavigate();
   const mounted = useRef(false);
   useEffect(() => {
@@ -34,6 +35,8 @@ function Editor({ template }: { template?: Template }) {
         aria-label={template ? "Редактирование шаблона" : "Создание шаблона"}
         onSubmit={(event) => {
           event.preventDefault();
+          if (busy) return;
+          setAction("save");
           if (!prompt.trim()) {
             setError("Опишите требования к консультативному листу.");
             return;
@@ -78,7 +81,7 @@ function Editor({ template }: { template?: Template }) {
             disabled={busy}
             maxLength={15000}
             aria-describedby="prompt-hint"
-            aria-invalid={!!error}
+            aria-invalid={!!error && action === "save"}
             placeholder="Например: составь консультативный лист с разделами «Жалобы», «Анамнез», «Объективный статус», «Рекомендации»…"
             onChange={(event) => {
               setPrompt(event.target.value);
@@ -94,8 +97,30 @@ function Editor({ template }: { template?: Template }) {
             disabled={busy}
           >
             <Icon name="check" />
-            {busy ? "Сохраняем…" : "Сохранить"}
+            {busy && action === "save" ? "Сохраняем…" : "Сохранить"}
           </button>
+          {template && (
+            <button
+              className="button button-delete"
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (!window.confirm(`Удалить шаблон «${template.name}»?`))
+                  return;
+                void run(async () => {
+                  setAction("delete");
+                  await deleteTemplate(template.id);
+                  if (mounted.current)
+                    void navigate("/settings/templates", { replace: true });
+                });
+              }}
+            >
+              <Icon name="trash" />
+              {busy && action === "delete"
+                ? "Удаляем шаблон…"
+                : "Удалить шаблон"}
+            </button>
+          )}
         </div>
       </form>
     </>

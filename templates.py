@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import get_current_user, protect_browser_request
@@ -107,3 +107,18 @@ async def update_template(
     await db.commit()
     await db.refresh(template)
     return template
+
+
+@templates_router.delete("/{template_id}")
+async def delete_template(
+    template_id: str, user: CurrentUser, db: DatabaseSession
+) -> dict[str, str]:
+    deleted_id = await db.scalar(
+        delete(UserTemplate)
+        .where(UserTemplate.id == template_id, UserTemplate.user_id == user.id)
+        .returning(UserTemplate.id)
+    )
+    if deleted_id is None:
+        raise HTTPException(404, "Шаблон не найден")
+    await db.commit()
+    return {"status": "template_deleted"}
