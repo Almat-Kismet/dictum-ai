@@ -110,7 +110,14 @@ for (const viewport of [
     expect(timerBox.y - top).toBeGreaterThanOrEqual(0);
     expect(timerBox.y - top).toBeLessThanOrEqual(32);
     const wave = (await page.locator(".audio-waveform").boundingBox())!;
-    expect(Math.abs(wave.y + wave.height / 2 - middle)).toBeLessThanOrEqual(2);
+    const timerBottom = timerBox.y + timerBox.height;
+    const actionsTop = (await page.locator(".recorder-controls").boundingBox())!
+      .y;
+    expect(wave.y).toBeGreaterThan(timerBottom);
+    expect(wave.y + wave.height).toBeLessThan(actionsTop);
+    expect(
+      Math.abs(wave.y + wave.height / 2 - (timerBottom + actionsTop) / 2),
+    ).toBeLessThanOrEqual(2);
 
     const send = page.getByRole("button", { name: "Отправить", exact: true });
     const discard = page.getByRole("button", { name: "Удалить", exact: true });
@@ -162,14 +169,19 @@ for (const viewport of [
   });
 }
 
-test("a quiet pulse travels right and the waveform rests when motion stops", async ({
+test("the waveform shows quiet pulses and tall peaks, and rests when motion stops", async ({
+  isMobile,
   page,
 }) => {
   await page.addInitScript(() => {
-    AnalyserNode.prototype.getByteTimeDomainData = (data) => {
-      data.fill(
-        128 + Number(document.documentElement.dataset.testAmplitude || 0),
+    AnalyserNode.prototype.getFloatTimeDomainData = (data) => {
+      const amplitude = Number(
+        document.documentElement.dataset.testAmplitude ?? "0",
       );
+      for (let index = 0; index < data.length; index += 2) {
+        data[index] = amplitude;
+        data[index + 1] = -amplitude;
+      }
     };
   });
   await page.clock.install();
@@ -192,25 +204,30 @@ test("a quiet pulse travels right and the waveform rests when motion stops", asy
     }, value);
 
   await page.clock.runFor(160);
-  expect(await paintedColumns(0.3)).toHaveLength(0);
-  await setAmplitude(16);
+  expect(await paintedColumns(0.47)).toHaveLength(0);
+  await setAmplitude(0.004);
   await page.clock.runFor(68);
-  const initial = await paintedColumns(0.3);
+  const initial = await paintedColumns(0.47);
   expect(initial.length).toBeGreaterThan(0);
   expect(initial[0]).toBeLessThan(20);
   await setAmplitude(0);
   await page.clock.runFor(320);
-  const shifted = await paintedColumns(0.3);
+  const shifted = await paintedColumns(0.47);
   expect(shifted.length).toBeGreaterThan(0);
   expect(shifted[0]).toBeGreaterThan(initial[0] + 20);
+  await setAmplitude(0.6);
+  await page.clock.runFor(160);
+  expect((await waveform.boundingBox())!.height).toBeGreaterThanOrEqual(
+    isMobile ? 180 : 230,
+  );
+  expect((await paintedColumns(0.03)).length).toBeGreaterThan(0);
   await pauseButton(page).click();
-  expect(await paintedColumns(0.3)).toHaveLength(0);
+  expect(await paintedColumns(0.47)).toHaveLength(0);
   expect((await paintedColumns(0.5)).length).toBeGreaterThan(0);
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.getByRole("button", { name: "Продолжить", exact: true }).click();
-  await setAmplitude(80);
   await page.clock.runFor(320);
-  expect(await paintedColumns(0.3)).toHaveLength(0);
+  expect(await paintedColumns(0.47)).toHaveLength(0);
   expect((await paintedColumns(0.5)).length).toBeGreaterThan(0);
 });
 

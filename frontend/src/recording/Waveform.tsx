@@ -2,6 +2,9 @@ import { useEffect, useRef } from "react";
 
 const BAR_COUNT = 49;
 const SAMPLE_INTERVAL = 32;
+const VISUAL_GAIN = 100;
+const FULL_HEIGHT_RMS = 0.5;
+const MAX_VISUAL_LEVEL = Math.log1p(FULL_HEIGHT_RMS * VISUAL_GAIN);
 
 export function Waveform({
   analyser,
@@ -17,7 +20,7 @@ export function Waveform({
     if (!element || !context) return;
 
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const data = new Uint8Array(analyser?.fftSize ?? 256);
+    const data = new Float32Array(analyser?.fftSize ?? 256);
     const levels = new Array<number>(BAR_COUNT).fill(0);
     let frame = 0;
     let lastSample: number | null = null;
@@ -56,14 +59,18 @@ export function Waveform({
     };
     const draw = (time: number) => {
       if (!active || !analyser || reduced.matches) return;
-      analyser.getByteTimeDomainData(data);
+      analyser.getFloatTimeDomainData(data);
       let sum = 0;
-      for (const sample of data) sum += ((sample - 128) / 128) ** 2;
-      // RMS tracks microphone volume independently of speech frequency.
-      const target = Math.min(1, Math.sqrt(sum / data.length) * 6);
+      for (const sample of data) sum += sample ** 2;
+      const rms = Math.sqrt(sum / data.length);
+      // Expand quiet sounds while keeping room for louder peaks.
+      const target = Math.min(
+        1,
+        Math.log1p(rms * VISUAL_GAIN) / MAX_VISUAL_LEVEL,
+      );
       const elapsed = Math.min(100, Math.max(0, time - (previousTime ?? time)));
       previousTime = time;
-      const smoothing = 1 - Math.exp(-elapsed / (target > level ? 20 : 80));
+      const smoothing = 1 - Math.exp(-elapsed / (target > level ? 14 : 80));
       level += (target - level) * smoothing;
       if (lastSample === null || time - lastSample >= SAMPLE_INTERVAL) {
         levels.pop();

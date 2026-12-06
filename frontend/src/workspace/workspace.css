@@ -1402,10 +1402,9 @@
 .recorder-session {
   flex: 1;
   display: grid;
-  /* Keep the wave centered when the timer and actions both fit. */
-  grid-template-rows: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
+  grid-template-rows: auto minmax(max-content, 2fr) auto minmax(0, 1fr);
   justify-items: center;
-  row-gap: 20px;
+  row-gap: clamp(8px, 2.5svh, 20px);
   width: 100%;
 }
 .recorder-session-top,
@@ -1441,8 +1440,9 @@
 }
 .audio-waveform {
   display: block;
+  align-self: center;
   width: min(100%, 520px);
-  height: clamp(100px, 16vw, 160px);
+  height: clamp(80px, 28svh, 240px);
 }
 .recorder-controls {
   display: flex;
