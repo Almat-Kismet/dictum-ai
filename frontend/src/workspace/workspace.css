@@ -1567,6 +1567,8 @@
 .success-animation {
   width: 160px;
   height: 160px;
+  position: relative;
+  top: -64px;
   display: grid;
   place-items: center;
   border-radius: 50%;
@@ -1663,6 +1665,9 @@
     height: 190px;
     top: -28px;
     margin: 20px 0;
+  }
+  .success-animation {
+    top: -28px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
