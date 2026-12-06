@@ -1536,6 +1536,7 @@
   width: 230px;
   height: 230px;
   position: relative;
+  top: -24px;
   display: grid;
   place-items: center;
   margin: 28px 0;
@@ -1660,6 +1661,7 @@
   .thinking-animation {
     width: 190px;
     height: 190px;
+    top: -12px;
     margin: 20px 0;
   }
 }
