@@ -13,9 +13,11 @@ from PyQt6.QtWidgets import (
 )
 
 from dictum_agent.auth import AuthService
+from dictum_agent.consultations import Consultation
 from dictum_agent.geometry import Rect, restore_placement
 from dictum_agent.ui.auth_controller import AuthController
 from dictum_agent.ui.auth_screen import AuthScreen
+from dictum_agent.ui.consultation_screen import ConsultationScreen
 from dictum_agent.ui.history_screen import HistoryScreen
 from dictum_agent.ui.intro_screen import IntroScreen
 from dictum_agent.ui.styles import APP_NAME, MINIMUM_SIZE, RESIZE_BORDER
@@ -74,9 +76,11 @@ class FloatingWindow(QWidget):
         self.intro = IntroScreen(self.stack)
         self.auth = AuthScreen(self.stack)
         self.history = HistoryScreen(self.stack)
+        self.consultation = ConsultationScreen(self.stack)
         self.stack.addWidget(self.intro)
         self.stack.addWidget(self.auth)
         self.stack.addWidget(self.history)
+        self.stack.addWidget(self.consultation)
         self._auth_controller = AuthController(
             self.auth,
             self.history,
@@ -84,8 +88,10 @@ class FloatingWindow(QWidget):
             self,
         )
         self._auth_controller.authenticated.connect(self._show_history)
-        self._auth_controller.signed_out.connect(lambda: self.stack.setCurrentWidget(self.auth))
+        self._auth_controller.signed_out.connect(self._show_signed_out)
         self.intro.finished.connect(self._show_auth)
+        self.history.consultation_opened.connect(self._show_consultation)
+        self.consultation.back_requested.connect(self._back_to_history)
         content.addWidget(self.stack, 1)
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 0, 8, 4)
@@ -200,6 +206,20 @@ class FloatingWindow(QWidget):
                 self.showNormal()
             self.raise_()
             self.activateWindow()
+
+    def _show_consultation(self, consultation: Consultation) -> None:
+        if self.stack.currentWidget() is self.history:
+            self.consultation.present(consultation)
+            self.stack.setCurrentWidget(self.consultation)
+            self.consultation.back_button.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _back_to_history(self) -> None:
+        self.stack.setCurrentWidget(self.history)
+        self.history.restore_focus()
+
+    def _show_signed_out(self) -> None:
+        self.consultation.clear()
+        self.stack.setCurrentWidget(self.auth)
 
     def _geometry_changed(self) -> None:
         if self._ready and not self._closing and not self.isMinimized() and not self.isMaximized():

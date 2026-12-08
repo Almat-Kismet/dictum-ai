@@ -9,20 +9,21 @@ from typing import Literal
 from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 
-from dictum_agent.auth import AuthError, AuthResult, AuthService
+from dictum_agent.auth import AuthError, AuthResult, AuthService, SessionExpired
 from dictum_agent.auth_callback import LoginCancelled
+from dictum_agent.consultations import Consultation
 from dictum_agent.ui.auth_screen import AuthScreen
 from dictum_agent.ui.history_screen import HistoryScreen
 
 logger = logging.getLogger(__name__)
-Operation = Literal["restore", "login", "logout"]
+Operation = Literal["restore", "login", "logout", "history"]
 
 
 @dataclass(frozen=True)
 class WorkerUpdate:
-    kind: Literal["browser", "exchanging", "done", "error"]
+    kind: Literal["browser", "exchanging", "done", "error", "expired"]
     message: str = ""
-    result: AuthResult | None = None
+    result: AuthResult | tuple[Consultation, ...] | None = None
 
 
 class AuthController(QObject):
@@ -47,6 +48,7 @@ class AuthController(QObject):
         auth.sign_in_button.clicked.connect(self._sign_in)
         auth.cancel_button.clicked.connect(self._cancel)
         history.logout_button.clicked.connect(self._logout)
+        history.refresh_requested.connect(self._load_history)
 
     def restore(self) -> None:
         if self._operation is None:
@@ -66,6 +68,12 @@ class AuthController(QObject):
         if self._operation is None:
             self._history.present("Завершаем сессию…", busy=True)
             self._start("logout")
+
+    def _load_history(self) -> None:
+        if self._operation is None:
+            self._history.set_busy(True)
+            self._history.show_loading()
+            self._start("history")
 
     def _cancel(self) -> None:
         self._stop_login("Вход отменён.")
@@ -94,6 +102,7 @@ class AuthController(QObject):
     def _run(self, operation: Operation, cancelled: Event) -> None:
         # The worker only writes to the queue. Qt widgets and browser launch stay on the GUI thread.
         try:
+            result: AuthResult | tuple[Consultation, ...]
             match operation:
                 case "restore":
                     result = self._service.restore()
@@ -105,12 +114,16 @@ class AuthController(QObject):
                     )
                 case "logout":
                     result = self._service.logout()
+                case "history":
+                    result = self._service.history()
         except LoginCancelled:
             self._updates.put(WorkerUpdate("done", result=AuthResult()))
+        except SessionExpired as error:
+            self._updates.put(WorkerUpdate("expired", str(error)))
         except AuthError as error:
             self._updates.put(WorkerUpdate("error", str(error)))
         except Exception as error:  # noqa: BLE001 - report worker failures without leaking tokens
-            logger.error("Authentication worker failed (%s)", type(error).__name__)
+            logger.error("Desktop API worker failed (%s: %s)", operation, type(error).__name__)
             self._updates.put(
                 WorkerUpdate("error", "Не удалось выполнить запрос. Попробуйте ещё раз.")
             )
@@ -130,7 +143,7 @@ class AuthController(QObject):
                     self._stop_login("Не удалось открыть браузер. Попробуйте ещё раз.")
             elif update.kind == "exchanging" and not self._cancelled.is_set():
                 self._auth.present("Завершаем вход…", busy=True)
-            elif update.kind in {"done", "error"}:
+            elif update.kind in {"done", "error", "expired"}:
                 self._finish(update)
 
     def _finish(self, update: WorkerUpdate) -> None:
@@ -139,16 +152,31 @@ class AuthController(QObject):
         self._poll_timer.stop()
         self._retry_restore = operation == "restore" and update.kind == "error"
         result = update.result
-        if result and result.signed_in:
+        if update.kind == "expired":
+            self._signed_out(update.message)
+        elif operation == "history":
+            self._history.set_busy(False)
+            if isinstance(result, tuple):
+                self._history.set_consultations(result)
+            else:
+                self._history.show_error(update.message)
+        elif isinstance(result, AuthResult) and result.signed_in:
             self._history.present(result.message)
             self.authenticated.emit(operation == "login")
+            self._load_history()
         elif operation == "logout":
-            self._history.present(update.message)
-            if result:
-                self._auth.present(result.message)
-                self.signed_out.emit()
+            if isinstance(result, AuthResult):
+                self._signed_out(result.message)
+            else:
+                self._history.present(update.message)
         elif self._retry_restore:
             self._auth.present(update.message, action="Повторить проверку")
         else:
-            message = result.message if result else ""
+            message = result.message if isinstance(result, AuthResult) else ""
             self._auth.present(self._cancel_message or update.message or message)
+
+    def _signed_out(self, message: str) -> None:
+        self._history.present()
+        self._history.clear()
+        self._auth.present(message)
+        self.signed_out.emit()

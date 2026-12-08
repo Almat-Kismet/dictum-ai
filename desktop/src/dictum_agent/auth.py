@@ -16,12 +16,17 @@ from urllib.parse import urlencode, urlsplit
 import httpx
 
 from dictum_agent.auth_callback import BROWSER_TIMEOUT_SECONDS, CallbackServer, LoginCancelled
+from dictum_agent.consultations import Consultation, parse_history
 
 logger = logging.getLogger(__name__)
 BEARER_TOKEN = re.compile(r"[A-Za-z0-9._~-]{1,2048}")
 
 
 class AuthError(Exception):
+    pass
+
+
+class SessionExpired(AuthError):
     pass
 
 
@@ -218,6 +223,20 @@ class AuthService:
         self.credentials.clear(token)
         return AuthResult()
 
+    def history(self) -> tuple[Consultation, ...]:
+        token = self._token
+        if token is None:
+            raise SessionExpired("Сессия истекла. Войдите заново.")
+        response = self._request("GET", "/jobs/history", token=token)
+        if response.status_code == 401:
+            self._token = None
+            self.credentials.clear(token)
+            raise SessionExpired("Сессия истекла. Войдите заново.")
+        try:
+            return parse_history(self._response_json(response))
+        except ValueError:
+            raise AuthError("Сервер вернул некорректный ответ. Попробуйте ещё раз.") from None
+
     def _request(
         self, method: str, path: str, *, token: str | None = None, body: dict | None = None
     ) -> httpx.Response:
@@ -235,13 +254,17 @@ class AuthService:
             raise AuthError("Не удалось связаться с сервером. Проверьте подключение.") from None
 
     @staticmethod
-    def _json_success(response: httpx.Response) -> dict:
+    def _response_json(response: httpx.Response) -> object:
         if not response.is_success:
             raise AuthError("Сервис временно недоступен. Попробуйте ещё раз.")
         try:
-            data = response.json()
+            return response.json()
         except ValueError:
-            data = None
+            raise AuthError("Сервер вернул некорректный ответ. Попробуйте ещё раз.") from None
+
+    @classmethod
+    def _json_success(cls, response: httpx.Response) -> dict:
+        data = cls._response_json(response)
         if not isinstance(data, dict):
             raise AuthError("Сервер вернул некорректный ответ. Попробуйте ещё раз.")
         return data
