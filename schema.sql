@@ -47,7 +47,7 @@ CREATE SEQUENCE logs_id_seq
 
 CREATE TABLE clinics (
 	id varchar DEFAULT uuid_generate_v4() NOT NULL,
-	"name" varchar NOT NULL,
+	name varchar NOT NULL,
 	billing_plan varchar NULL,
 	created_at timestamp DEFAULT now() NOT NULL,
 	CONSTRAINT clinics_pkey PRIMARY KEY (id)
@@ -92,6 +92,13 @@ CREATE TABLE users (
 	CONSTRAINT users_clinic_id_fkey FOREIGN KEY (clinic_id) REFERENCES clinics(id) ON DELETE CASCADE
 );
 CREATE UNIQUE INDEX ix_users_email ON public.users USING btree (email);
+
+-- Table Triggers
+
+create trigger users_create_example_template after
+insert
+    on
+    public.users for each row execute function dictum_create_example_template();
 
 
 -- public.audit_logs definition
@@ -215,6 +222,23 @@ update
     public.logs for each row execute function prevent_append_only_mutation();
 
 
+-- public.trusted_browsers definition
+
+-- Drop table
+
+-- DROP TABLE trusted_browsers;
+
+CREATE TABLE trusted_browsers (
+	token_digest varchar(64) NOT NULL,
+	user_id varchar NOT NULL,
+	last_login_at timestamp NOT NULL,
+	CONSTRAINT trusted_browsers_pkey PRIMARY KEY (token_digest),
+	CONSTRAINT trusted_browsers_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX ix_trusted_browsers_last_login_at ON public.trusted_browsers USING btree (last_login_at);
+CREATE INDEX ix_trusted_browsers_user_id ON public.trusted_browsers USING btree (user_id);
+
+
 -- public.user_sessions definition
 
 -- Drop table
@@ -231,6 +255,27 @@ CREATE TABLE user_sessions (
 	CONSTRAINT user_sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE INDEX ix_user_sessions_user_id ON public.user_sessions USING btree (user_id);
+
+
+-- public.user_templates definition
+
+-- Drop table
+
+-- DROP TABLE user_templates;
+
+CREATE TABLE user_templates (
+	id varchar NOT NULL,
+	user_id varchar NOT NULL,
+	name varchar(120) NOT NULL,
+	prompt text NOT NULL,
+	created_at timestamptz DEFAULT CURRENT_TIMESTAMP NOT NULL,
+	updated_at timestamptz DEFAULT CURRENT_TIMESTAMP NOT NULL,
+	CONSTRAINT user_templates_name_check CHECK ((((length((name)::text) >= 1) AND (length((name)::text) <= 120)) AND (length(TRIM(BOTH FROM name)) > 0))),
+	CONSTRAINT user_templates_pkey PRIMARY KEY (id),
+	CONSTRAINT user_templates_prompt_check CHECK ((((length(prompt) >= 1) AND (length(prompt) <= 15000)) AND (length(TRIM(BOTH FROM prompt)) > 0))),
+	CONSTRAINT user_templates_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX ix_user_templates_user_updated ON public.user_templates USING btree (user_id, updated_at);
 
 
 -- public.admin_doctor_stats_view source
@@ -254,6 +299,75 @@ AS SELECT l.user_id,
   GROUP BY l.user_id, u.clinic_id, u.full_name, u.specialization, (date_trunc('month'::text, l.created_at));
 
 
+
+-- DROP FUNCTION public.dictum_create_example_template();
+
+CREATE OR REPLACE FUNCTION public.dictum_create_example_template()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'public', 'pg_catalog'
+AS $function$
+BEGIN
+    INSERT INTO user_templates (id, user_id, name, prompt)
+    VALUES ('example:' || NEW.id, NEW.id, 'Первичный приём (пример)',
+            dictum_example_template_prompt());
+    RETURN NEW;
+END;
+$function$
+;
+
+-- DROP FUNCTION public.dictum_example_template_prompt();
+
+CREATE OR REPLACE FUNCTION public.dictum_example_template_prompt()
+ RETURNS text
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+    SELECT $prompt$Если консультация велась на русском языке (или преобладал русский), выводи протокол на русском языке по следующей структуре:
+
+1. Жалобы:
+
+2. Анамнез заболевания:
+
+3. Анамнез жизни:
+
+4. Объективный статус:
+
+5. Предварительный диагноз:
+
+6. Назначения и рекомендации:
+
+
+Егер консультация қазақ тілінде өтсе (немесе басым бөлігі қазақша болса), хаттаманы қазақ тілінде келесі құрылым бойынша шығар:
+
+1. Шағымдары:
+
+2. Аурудың анамнезі:
+
+3. Өмір анамнезі:
+
+4. Объективті статус:
+
+5. Алдын ала диагноз:
+
+6. Тағайындаулар мен ұсынымдар:
+
+
+If the consultation was conducted in English (or English was predominant), output the SOAP/consultation note in English using the following structure:
+
+1. Chief Complaint (CC):
+
+2. History of Present Illness (HPI):
+
+3. Past Medical History (PMH):
+
+4. Physical Examination (Objective):
+
+5. Impression / Preliminary Diagnosis:
+
+6. Plan & Recommendations:$prompt$::text;
+$function$
+;
 
 -- DROP FUNCTION public.pgaudit_ddl_command_end();
 

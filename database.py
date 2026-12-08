@@ -1,12 +1,29 @@
 import os
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import Request
-from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
-from sqlalchemy.orm import declarative_base, Mapped, mapped_column, relationship
-from sqlalchemy import String, Integer, Float, DateTime, LargeBinary, Text, text, ForeignKey
+from sqlalchemy import (
+    DDL,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    event,
+    func,
+    text,
+)
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Mapped, declarative_base, mapped_column, relationship
+
+import settings  # noqa: F401 — load .env before reading DATABASE_URL
+from template_defaults import POSTGRES_TEMPLATE_STATEMENTS, SQLITE_TEMPLATE_TRIGGER
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
@@ -57,6 +74,56 @@ class User(Base):
     sessions = relationship("UserSession", back_populates="user")
     audit_logs = relationship("AuditLog", back_populates="user")
 
+class UserTemplate(Base):
+    """Private, persistent consultation instructions owned by one account."""
+
+    __tablename__ = "user_templates"
+    __table_args__ = (
+        CheckConstraint(
+            "length(name) BETWEEN 1 AND 120 AND length(trim(name)) > 0",
+            name="user_templates_name_check",
+        ),
+        CheckConstraint(
+            "length(prompt) BETWEEN 1 AND 15000 AND length(trim(prompt)) > 0",
+            name="user_templates_prompt_check",
+        ),
+        Index("ix_user_templates_user_updated", "user_id", "updated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(
+        String, primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+
+# create_all is used by init_db, tests and the local demo. Production upgrades
+# use migrations/001_user_templates.sql, which installs the same PostgreSQL DDL.
+for statement in POSTGRES_TEMPLATE_STATEMENTS:
+    event.listen(
+        UserTemplate.__table__,
+        "after_create",
+        DDL(statement).execute_if(dialect="postgresql"),
+    )
+event.listen(
+    UserTemplate.__table__,
+    "after_create",
+    DDL(SQLITE_TEMPLATE_TRIGGER).execute_if(dialect="sqlite"),
+)
+
+
 class Token(Base):
     __tablename__ = "tokens"
     token: Mapped[str] = mapped_column(String, primary_key=True)
@@ -101,6 +168,16 @@ class UserSession(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
     user = relationship("User", back_populates="sessions")
+
+class TrustedBrowser(Base):
+    __tablename__ = "trusted_browsers"
+
+    token_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    last_login_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"

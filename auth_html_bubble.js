@@ -140,7 +140,7 @@ window.showSessionLimitModal = function(activeSessions, verificationCode) {
     modalOverlay.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.6);display:flex;justify-content:center;align-items:center;z-index:99999;font-family:sans-serif;padding:20px;box-sizing:border-box;';
 
     const modalBox = document.createElement('div');
-    modalBox.style.cssText = 'background:white;padding:24px;border-radius:16px;max-width:450px;width:100%;box-shadow:0 10px 25px rgba(0,0,0,0.15);box-sizing:border-box;';
+    modalBox.style.cssText = 'background:#fffdf9;padding:24px;border-radius:16px;max-width:450px;width:100%;box-shadow:0 10px 25px rgba(0,0,0,0.15);box-sizing:border-box;';
 
     const title = document.createElement('h3');
     title.style.cssText = 'margin-top:0;margin-bottom:8px;color:#1f2d3d;font-size:18px;';
@@ -170,7 +170,7 @@ window.showSessionLimitModal = function(activeSessions, verificationCode) {
         const kickBtn = document.createElement('button');
         kickBtn.dataset.action = 'kick-session';
         kickBtn.dataset.sessionId = session.id;
-        kickBtn.style.cssText = 'margin-top:6px;background:#ef4444;color:white;border:none;padding:8px 12px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;';
+        kickBtn.style.cssText = 'margin-top:6px;background:#ef4444;color:#fffdf9;border:none;padding:8px 12px;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;';
         kickBtn.textContent = 'Завершить эту сессию';
 
         card.appendChild(uaSpan);
