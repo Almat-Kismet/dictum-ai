@@ -33,32 +33,31 @@ class AuthScreen(QWidget):
             )
         )
         layout.addSpacing(4)
-        self.sign_in_button = QPushButton("Войти через app.dictum.kz", self)
+        self.sign_in_button = QPushButton(self)
         self.sign_in_button.setObjectName("signIn")
         self.sign_in_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.sign_in_button.clicked.connect(self._show_notice)
         layout.addWidget(self.sign_in_button)
 
-        # Reserve the message's space so repeated clicks neither duplicate nor shift content.
-        self.notice = wrapped_label(
-            "Вход через app.dictum.kz появится в следующей версии",
-            "notice",
-            self,
-        )
+        self.cancel_button = QPushButton("Отменить вход", self)
+        self.cancel_button.setObjectName("secondary")
+        self.cancel_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        layout.addWidget(self.cancel_button, alignment=Qt.AlignmentFlag.AlignHCenter)
+        self.notice = wrapped_label("", "notice", self)
         self.notice.setAccessibleName("Информация об авторизации")
-        policy = self.notice.sizePolicy()
-        policy.setRetainSizeWhenHidden(True)
-        self.notice.setSizePolicy(policy)
-        self.notice.hide()
         layout.addWidget(self.notice)
         layout.addStretch(2)
-        layout.addWidget(
-            wrapped_label(
-                "Авторизация будет доступна в следующей версии",
-                "footnote",
-                self,
-            )
-        )
+        self.present()
 
-    def _show_notice(self) -> None:
-        self.notice.show()
+    def present(
+        self,
+        notice: str = "",
+        *,
+        action: str = "Войти через app.dictum.kz",
+        busy: bool = False,
+        can_cancel: bool = False,
+    ) -> None:
+        self.sign_in_button.setText(action)
+        self.sign_in_button.setEnabled(not busy)
+        self.cancel_button.setVisible(can_cancel)
+        self.notice.setText(notice)
+        self.notice.setVisible(bool(notice))

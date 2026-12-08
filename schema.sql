@@ -251,10 +251,23 @@ CREATE TABLE user_sessions (
 	ip_address varchar NULL,
 	user_agent varchar NULL,
 	created_at timestamp DEFAULT now() NOT NULL,
+	client_type varchar(7) DEFAULT 'web' NOT NULL,
 	CONSTRAINT user_sessions_pkey PRIMARY KEY (id),
 	CONSTRAINT user_sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE INDEX ix_user_sessions_user_id ON public.user_sessions USING btree (user_id);
+
+CREATE TABLE desktop_auth_grants (
+	code_digest varchar(64) PRIMARY KEY,
+	user_id varchar NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+	browser_session_id varchar NOT NULL,
+	kick_session_id varchar,
+	port integer NOT NULL,
+	code_challenge varchar(43) NOT NULL,
+	expires_at timestamp NOT NULL
+);
+CREATE INDEX ix_desktop_auth_grants_user_id ON public.desktop_auth_grants (user_id);
+CREATE INDEX ix_desktop_auth_grants_expires_at ON public.desktop_auth_grants (expires_at);
 
 
 -- public.user_templates definition

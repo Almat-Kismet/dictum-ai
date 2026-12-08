@@ -27,8 +27,8 @@ QLabel#titleCaption { color: #536655; font-size: 11px; font-weight: 600; }
 QLabel#brandTitle { font-size: 22px; font-weight: 600; }
 QLabel#introSubtitle { color: #677067; font-size: 14px; }
 QLabel#authTitle { font-size: 23px; font-weight: 600; }
+QLabel#historyTitle { font-size: 18px; font-weight: 600; }
 QLabel#description { color: #677067; font-size: 13px; }
-QLabel#footnote { color: #677067; font-size: 11px; }
 QLabel#notice {
     background: #E8F0E5;
     color: #536655;
@@ -63,4 +63,15 @@ QPushButton#signIn:pressed {
                                 stop: 0 #256649, stop: 1 #256174);
 }
 QPushButton#signIn:focus { border-color: #9CAF9C; }
+QPushButton#signIn:disabled { background: #537C72; }
+QPushButton#secondary {
+    color: #276556;
+    background: #E8F0E5;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 6px 10px;
+}
+QPushButton#secondary:hover { background: #DEDFD5; }
+QPushButton#secondary:focus { border-color: #328660; }
+QPushButton#secondary:disabled { color: #677067; }
 """

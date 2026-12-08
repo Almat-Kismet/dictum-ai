@@ -1,0 +1,154 @@
+"""Connect authentication workers to the Qt screens."""
+
+import logging
+from dataclasses import dataclass
+from queue import Empty, SimpleQueue
+from threading import Event, Thread
+from typing import Literal
+
+from PyQt6.QtCore import QObject, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices
+
+from dictum_agent.auth import AuthError, AuthResult, AuthService
+from dictum_agent.auth_callback import LoginCancelled
+from dictum_agent.ui.auth_screen import AuthScreen
+from dictum_agent.ui.history_screen import HistoryScreen
+
+logger = logging.getLogger(__name__)
+Operation = Literal["restore", "login", "logout"]
+
+
+@dataclass(frozen=True)
+class WorkerUpdate:
+    kind: Literal["browser", "exchanging", "done", "error"]
+    message: str = ""
+    result: AuthResult | None = None
+
+
+class AuthController(QObject):
+    authenticated = pyqtSignal(bool)
+    signed_out = pyqtSignal()
+
+    def __init__(
+        self, auth: AuthScreen, history: HistoryScreen, service: AuthService, parent: QObject
+    ) -> None:
+        super().__init__(parent)
+        self._auth = auth
+        self._history = history
+        self._service = service
+        self._updates: SimpleQueue[WorkerUpdate] = SimpleQueue()
+        self._operation: Operation | None = None
+        self._cancelled = Event()
+        self._cancel_message = ""
+        self._retry_restore = False
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(40)
+        self._poll_timer.timeout.connect(self._poll)
+        auth.sign_in_button.clicked.connect(self._sign_in)
+        auth.cancel_button.clicked.connect(self._cancel)
+        history.logout_button.clicked.connect(self._logout)
+
+    def restore(self) -> None:
+        if self._operation is None:
+            self._auth.present("Проверяем сохранённую сессию…", busy=True)
+            self._start("restore")
+
+    def _sign_in(self) -> None:
+        if self._operation is not None:
+            return
+        if self._retry_restore:
+            self.restore()
+            return
+        self._auth.present("Открываем браузер…", busy=True, can_cancel=True)
+        self._start("login")
+
+    def _logout(self) -> None:
+        if self._operation is None:
+            self._history.present("Завершаем сессию…", busy=True)
+            self._start("logout")
+
+    def _cancel(self) -> None:
+        self._stop_login("Вход отменён.")
+
+    def _stop_login(self, message: str) -> None:
+        self._cancel_message = message
+        self._auth.present(message, busy=True)
+        self._cancelled.set()
+
+    def stop(self) -> None:
+        self._cancelled.set()
+        self._poll_timer.stop()
+
+    def _start(self, operation: Operation) -> None:
+        self._operation = operation
+        self._cancelled = Event()
+        self._cancel_message = ""
+        Thread(
+            target=self._run,
+            args=(operation, self._cancelled),
+            name=f"dictum-auth-{operation}",
+            daemon=True,
+        ).start()
+        self._poll_timer.start()
+
+    def _run(self, operation: Operation, cancelled: Event) -> None:
+        # The worker only writes to the queue. Qt widgets and browser launch stay on the GUI thread.
+        try:
+            match operation:
+                case "restore":
+                    result = self._service.restore()
+                case "login":
+                    result = self._service.login(
+                        cancelled,
+                        lambda url: self._updates.put(WorkerUpdate("browser", url)),
+                        lambda: self._updates.put(WorkerUpdate("exchanging")),
+                    )
+                case "logout":
+                    result = self._service.logout()
+        except LoginCancelled:
+            self._updates.put(WorkerUpdate("done", result=AuthResult()))
+        except AuthError as error:
+            self._updates.put(WorkerUpdate("error", str(error)))
+        except Exception as error:  # noqa: BLE001 - report worker failures without leaking tokens
+            logger.error("Authentication worker failed (%s)", type(error).__name__)
+            self._updates.put(
+                WorkerUpdate("error", "Не удалось выполнить запрос. Попробуйте ещё раз.")
+            )
+        else:
+            self._updates.put(WorkerUpdate("done", result=result))
+
+    def _poll(self) -> None:
+        while True:
+            try:
+                update = self._updates.get_nowait()
+            except Empty:
+                return
+            if update.kind == "browser" and not self._cancelled.is_set():
+                if QDesktopServices.openUrl(QUrl(update.message)):
+                    self._auth.present("Завершите вход в браузере.", busy=True, can_cancel=True)
+                else:
+                    self._stop_login("Не удалось открыть браузер. Попробуйте ещё раз.")
+            elif update.kind == "exchanging" and not self._cancelled.is_set():
+                self._auth.present("Завершаем вход…", busy=True)
+            elif update.kind in {"done", "error"}:
+                self._finish(update)
+
+    def _finish(self, update: WorkerUpdate) -> None:
+        operation = self._operation
+        self._operation = None
+        self._poll_timer.stop()
+        self._retry_restore = operation == "restore" and update.kind == "error"
+        result = update.result
+        if result and result.signed_in:
+            self._history.present(result.message)
+            self.authenticated.emit(operation == "login")
+        elif operation == "logout":
+            self._history.present(update.message)
+            if result:
+                self._auth.present(result.message)
+                self.signed_out.emit()
+        elif self._retry_restore:
+            self._auth.present(update.message, action="Повторить проверку")
+        else:
+            message = result.message if result else ""
+            self._auth.present(self._cancel_message or update.message or message)

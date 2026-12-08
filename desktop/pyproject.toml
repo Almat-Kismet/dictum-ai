@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Independent floating desktop companion for Dictum AI"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["PyQt6>=6.7,<7"]
+dependencies = ["PyQt6>=6.7,<7", "httpx>=0.27,<1", "keyring>=25,<26"]
 
 [project.gui-scripts]
 dictum-agent = "dictum_agent.app:main"

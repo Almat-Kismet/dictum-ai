@@ -166,8 +166,24 @@ class UserSession(Base):
     ip_address: Mapped[str] = mapped_column(String, nullable=False)
     user_agent: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    client_type: Mapped[str] = mapped_column(String(7), server_default="web")
 
     user = relationship("User", back_populates="sessions")
+
+
+class DesktopAuthGrant(Base):
+    __tablename__ = "desktop_auth_grants"
+
+    code_digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    browser_session_id: Mapped[str] = mapped_column(String)
+    kick_session_id: Mapped[Optional[str]] = mapped_column(String)
+    port: Mapped[int] = mapped_column(Integer)
+    code_challenge: Mapped[str] = mapped_column(String(43))
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
 
 class TrustedBrowser(Base):
     __tablename__ = "trusted_browsers"

@@ -1,6 +1,8 @@
 """Real ASGI/SQLAlchemy auth tests. SMTP is the only mocked external service."""
 
 import asyncio
+import base64
+import hashlib
 import os
 import unittest
 from datetime import datetime, timedelta
@@ -22,6 +24,7 @@ from database import (  # noqa: E402
     AuditLog,
     AuthCode,
     Base,
+    DesktopAuthGrant,
     Job,
     LoginAttempt,
     TrustedBrowser,
@@ -32,6 +35,9 @@ from database import (  # noqa: E402
 
 PASSWORD = "Temporary1!"
 NEW_PASSWORD = "Permanent2&"
+DESKTOP_PORT = 49152
+VERIFIER = "v" * 43
+PKCE_CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).decode()[:-1]
 
 
 class AuthTestCase(unittest.IsolatedAsyncioTestCase):
@@ -139,6 +145,115 @@ class AuthTestCase(unittest.IsolatedAsyncioTestCase):
                 )
             )
             await db.commit()
+
+    async def authorize_desktop(self, *, headers=None, **changes):
+        body = {
+            "port": DESKTOP_PORT,
+            "code_challenge": PKCE_CHALLENGE,
+            "expected_user_id": "doctor",
+            **changes,
+        }
+        return await self.client.post(
+            "/auth/desktop/authorize",
+            json=body,
+            headers=headers if headers is not None else {"Origin": auth.FRONTEND_URL},
+        )
+
+    async def exchange_desktop(self, code, **changes):
+        return await self.client.post(
+            "/auth/desktop/exchange",
+            json={"port": DESKTOP_PORT, "code_verifier": VERIFIER, "code": code, **changes},
+        )
+
+
+class DesktopAuthTests(AuthTestCase):
+    async def test_cookie_pkce_one_time_and_separate_logout(self):
+        web = await self.verify(await self.login())
+        self.assertEqual((await self.authorize_desktop(headers={})).status_code, 403)
+        self.assertEqual(
+            (await self.authorize_desktop(expected_user_id="other")).status_code, 409
+        )
+        self.assertEqual((await self.authorize_desktop(code_challenge="invalid")).status_code, 422)
+        authorized = await self.authorize_desktop()
+        self.assertEqual(authorized.json()["status"], "authorized")
+        code = authorized.json()["code"]
+        self.assertEqual(
+            (await self.exchange_desktop(code, code_verifier="x" * 43)).status_code, 401
+        )
+        self.assertEqual((await self.exchange_desktop(code, port=DESKTOP_PORT + 1)).status_code, 401)
+        response = await self.exchange_desktop(code)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn("Set-Cookie", response.headers)
+        self.assertEqual((await self.exchange_desktop(code)).status_code, 401)
+        token = response.json()["access_token"]
+        self.assertNotEqual(token, web.json()["access_token"])
+        async with AsyncClient(transport=self.transport, base_url=self.client.base_url) as agent:
+            auth_header = {"Authorization": f"Bearer {token}"}
+            self.assertEqual(
+                (await agent.get("/auth/me", headers=auth_header)).json()["user_id"], "doctor"
+            )
+            self.assertEqual(
+                (await agent.post(
+                    "/auth/desktop/authorize",
+                    json={
+                        "port": DESKTOP_PORT,
+                        "code_challenge": PKCE_CHALLENGE,
+                        "expected_user_id": "doctor",
+                    },
+                    headers={**auth_header, "Origin": auth.FRONTEND_URL},
+                )).status_code,
+                401,
+            )
+            self.assertEqual((await agent.post("/auth/logout", headers=auth_header)).status_code, 200)
+            self.assertEqual((await agent.get("/auth/me", headers=auth_header)).status_code, 401)
+        self.assertEqual((await self.client.get("/auth/me")).status_code, 200)
+
+    async def test_replace_only_confirmed_session_during_exchange(self):
+        await self.verify(await self.login())
+        await self.add_session("other-web-session")
+        await self.add_session("foreign", user_id="other")
+        for selection in (None, "foreign"):
+            limit = (await self.authorize_desktop(kick_session_id=selection)).json()
+            self.assertEqual(limit["status"], "session_limit_exceeded")
+            current, = [session for session in limit["active_sessions"] if session["is_current"]]
+            self.assertEqual(current["client_type"], "web")
+        code = (await self.authorize_desktop(kick_session_id="other-web-session")).json()["code"]
+        async with self.sessions() as db:
+            self.assertIsNotNone(await db.get(UserSession, "other-web-session"))
+        self.assertEqual((await self.exchange_desktop(code)).status_code, 200)
+        async with self.sessions() as db:
+            self.assertIsNone(await db.get(UserSession, "other-web-session"))
+            self.assertIsNotNone(await db.get(UserSession, "foreign"))
+            stored = await db.scalars(select(UserSession).where(UserSession.user_id == "doctor"))
+            self.assertCountEqual([s.client_type for s in stored], ["web", "desktop"])
+
+    async def test_expired_code_and_concurrent_slot_change(self):
+        await self.verify(await self.login())
+        expired = (await self.authorize_desktop()).json()["code"]
+        async with self.sessions() as db:
+            await db.execute(
+                update(DesktopAuthGrant).values(expires_at=datetime.utcnow() - timedelta(seconds=1))
+            )
+            await db.commit()
+        self.assertEqual((await self.exchange_desktop(expired)).status_code, 401)
+        code = (await self.authorize_desktop()).json()["code"]
+        await self.add_session("new-web-session")
+        self.assertEqual((await self.exchange_desktop(code)).status_code, 409)
+        self.assertEqual((await self.exchange_desktop(code)).status_code, 401)
+
+    async def test_temporary_password_and_revoked_browser_are_rejected(self):
+        async with self.sessions() as db:
+            await db.execute(update(User).where(User.id == "doctor").values(is_temporary_password=True))
+            await db.commit()
+        await self.verify(await self.login())
+        self.assertEqual((await self.authorize_desktop()).status_code, 403)
+        changed = await self.client.post(
+            "/auth/change-password", json={"old_password": PASSWORD, "new_password": NEW_PASSWORD}
+        )
+        self.assertEqual(changed.status_code, 200)
+        code = (await self.authorize_desktop()).json()["code"]
+        await self.client.post("/auth/logout")
+        self.assertEqual((await self.exchange_desktop(code)).status_code, 401)
 
 
 class AuthTests(AuthTestCase):
@@ -698,3 +813,18 @@ class PostgresConcurrencyTests(AuthTestCase):
         async with self.sessions() as db:
             sessions = (await db.scalars(select(UserSession))).all()
             self.assertEqual(len(sessions), auth.MAX_ACTIVE_SESSIONS)
+
+    async def test_parallel_desktop_exchange_uses_only_one_slot(self):
+        await self.verify(await self.login())
+        first = (await self.authorize_desktop()).json()["code"]
+        second = (await self.authorize_desktop()).json()["code"]
+        results = await asyncio.gather(
+            self.exchange_desktop(first),
+            self.exchange_desktop(first),
+            self.exchange_desktop(second),
+        )
+        self.assertEqual([result.status_code for result in results].count(200), 1)
+        self.assertTrue(all(result.status_code in {200, 401, 409} for result in results))
+        async with self.sessions() as db:
+            sessions = (await db.scalars(select(UserSession))).all()
+            self.assertCountEqual([session.client_type for session in sessions], ["web", "desktop"])

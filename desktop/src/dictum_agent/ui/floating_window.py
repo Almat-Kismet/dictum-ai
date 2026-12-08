@@ -12,8 +12,11 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from dictum_agent.auth import AuthService
 from dictum_agent.geometry import Rect, restore_placement
+from dictum_agent.ui.auth_controller import AuthController
 from dictum_agent.ui.auth_screen import AuthScreen
+from dictum_agent.ui.history_screen import HistoryScreen
 from dictum_agent.ui.intro_screen import IntroScreen
 from dictum_agent.ui.styles import APP_NAME, MINIMUM_SIZE, RESIZE_BORDER
 from dictum_agent.ui.title_bar import TitleBar
@@ -28,7 +31,9 @@ def placement_rect(rect: QRect) -> Rect:
 
 
 class FloatingWindow(QWidget):
-    def __init__(self, settings: QSettings | None = None) -> None:
+    def __init__(
+        self, settings: QSettings | None = None, auth_service: AuthService | None = None
+    ) -> None:
         super().__init__(
             None,
             Qt.WindowType.Window
@@ -68,8 +73,18 @@ class FloatingWindow(QWidget):
         self.stack = QStackedWidget(surface)
         self.intro = IntroScreen(self.stack)
         self.auth = AuthScreen(self.stack)
+        self.history = HistoryScreen(self.stack)
         self.stack.addWidget(self.intro)
         self.stack.addWidget(self.auth)
+        self.stack.addWidget(self.history)
+        self._auth_controller = AuthController(
+            self.auth,
+            self.history,
+            auth_service if auth_service is not None else AuthService(),
+            self,
+        )
+        self._auth_controller.authenticated.connect(self._show_history)
+        self._auth_controller.signed_out.connect(lambda: self.stack.setCurrentWidget(self.auth))
         self.intro.finished.connect(self._show_auth)
         content.addWidget(self.stack, 1)
         footer = QHBoxLayout()
@@ -176,7 +191,15 @@ class FloatingWindow(QWidget):
             return
         self.intro.stop()
         self.stack.setCurrentWidget(self.auth)
-        logger.info("Intro completed; showing authorization placeholder")
+        self._auth_controller.restore()
+
+    def _show_history(self, activate: bool) -> None:
+        self.stack.setCurrentWidget(self.history)
+        if activate:
+            if self.isMinimized():
+                self.showNormal()
+            self.raise_()
+            self.activateWindow()
 
     def _geometry_changed(self) -> None:
         if self._ready and not self._closing and not self.isMinimized() and not self.isMaximized():
@@ -206,6 +229,7 @@ class FloatingWindow(QWidget):
         if self._mac_policy is not None:
             self._mac_policy.stop()
         self.intro.stop()
+        self._auth_controller.stop()
         self.gestures.end()
         self._save_timer.stop()
         self._save_geometry()

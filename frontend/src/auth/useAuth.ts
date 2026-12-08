@@ -13,10 +13,13 @@ type AuthState =
   | { kind: "error"; message: string }
   | { kind: "login" }
   | { kind: "challenge"; challenge: Challenge }
-  | { kind: "password" | "authenticated"; user: CurrentUser };
-const storageKey = "dictum.auth.challenge.v1";
+  | {
+      kind: "password" | "authenticated";
+      user: CurrentUser;
+      verifiedInTab: boolean;
+    };
 
-function readChallenge(): Challenge | null {
+function readChallenge(storageKey: string): Challenge | null {
   try {
     const value = JSON.parse(
       sessionStorage.getItem(storageKey) || "null",
@@ -37,7 +40,10 @@ function readChallenge(): Challenge | null {
   return null;
 }
 
-export function useAuth() {
+export function useAuth(desktop = false) {
+  const storageKey = desktop
+    ? "dictum.auth.desktop-challenge.v1"
+    : "dictum.auth.challenge.v1";
   const revision = useRef(0);
   const [state, setState] = useState<AuthState>({ kind: "loading" });
   const clearChallenge = useCallback(() => {
@@ -46,14 +52,19 @@ export function useAuth() {
     } catch {
       /* Storage may be disabled. */
     }
-  }, []);
+  }, [storageKey]);
   const acceptUser = useCallback(
-    (user: CurrentUser) => {
+    (user: CurrentUser, verifiedInTab = false) => {
       clearChallenge();
-      setState({
+      setState((previous) => ({
         kind: user.is_temporary_password ? "password" : "authenticated",
         user,
-      });
+        verifiedInTab:
+          verifiedInTab ||
+          ((previous.kind === "password" || previous.kind === "authenticated") &&
+            previous.user.user_id === user.user_id &&
+            previous.verifiedInTab),
+      }));
     },
     [clearChallenge],
   );
@@ -66,7 +77,7 @@ export function useAuth() {
     } catch (error) {
       if (revision.current !== requestRevision) return;
       if (error instanceof ApiError && error.status === 401) {
-        const challenge = readChallenge();
+        const challenge = readChallenge(storageKey);
         setState(
           challenge ? { kind: "challenge", challenge } : { kind: "login" },
         );
@@ -80,7 +91,7 @@ export function useAuth() {
         });
       }
     }
-  }, [acceptUser]);
+  }, [acceptUser, storageKey]);
 
   useEffect(() => {
     void refresh();
@@ -117,12 +128,13 @@ export function useAuth() {
     clearChallenge();
     setState({ kind: "login" });
   };
-  const completeLogin = async () => {
+  const completeLogin = async (email: string) => {
     const requestRevision = ++revision.current;
     clearChallenge();
     try {
       const user = await api.me();
-      if (requestRevision === revision.current) acceptUser(user);
+      if (requestRevision === revision.current)
+        acceptUser(user, user.email === email);
     } catch (error) {
       if (requestRevision !== revision.current) return;
       setState({

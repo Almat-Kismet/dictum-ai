@@ -103,7 +103,11 @@
 pnpm build
 ```
 
-Результат находится в `frontend/dist/`. Разместите его на HTTPS-хостинге с fallback всех маршрутов приложения (`/login`, `/verify`, `/change-password`, `/`, `/history/*`, `/settings/*`) на `index.html`.
+Результат находится в `frontend/dist/`. Разместите его на HTTPS-хостинге с fallback всех маршрутов приложения (`/login`, `/verify`, `/change-password`, `/desktop-login`, `/`, `/history/*`, `/settings/*`) на `index.html`.
+
+Для входа из Dictum AI Agent сначала примените `migrations/005_desktop_auth.sql`,
+затем выпустите API, веб-клиент и агент. Запрос одобрения на `/desktop-login`
+принимается с origin, указанного в `FRONTEND_URL`.
 
 Поддерживаются два варианта:
 

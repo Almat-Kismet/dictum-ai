@@ -30,7 +30,7 @@ from cryptography.fernet import Fernet
 
 # Подключаем наши модули
 from settings import ALLOWED_ORIGINS
-from database import init_db, get_db, AsyncSessionLocal, Job, Log, Token, User, AuthCode, UserSession, TrustedBrowser, create_audit_log, AuditLog
+from database import init_db, get_db, AsyncSessionLocal, Job, Log, Token, User, AuthCode, UserSession, TrustedBrowser, DesktopAuthGrant, create_audit_log, AuditLog
 from analytics import analytics_router, track_scribe_success, track_result_retrieved
 from auth import TRUSTED_BROWSER_TTL, auth_router, get_current_user
 from audit import audit_router
@@ -127,6 +127,11 @@ async def periodic_cleanup():
                 await session.commit()
 
                 # Separate transaction from session cleanup to avoid lock-order conflicts.
+                await session.execute(
+                    delete(DesktopAuthGrant).where(DesktopAuthGrant.expires_at <= datetime.utcnow())
+                )
+                await session.commit()
+
                 await session.execute(
                     delete(TrustedBrowser).where(
                         TrustedBrowser.last_login_at

@@ -129,6 +129,96 @@ async function verify(page: Page) {
   await page.getByRole("button", { name: "Подтвердить вход" }).click();
 }
 
+const desktopPort = 49152;
+const desktopState = "s".repeat(43);
+const desktopChallenge = "p".repeat(43);
+const desktopCode = "c".repeat(43);
+const desktopPath = `/desktop-login?port=${desktopPort}&state=${desktopState}&code_challenge=${desktopChallenge}`;
+const desktopCallback = `http://127.0.0.1:${desktopPort}/callback?code=${desktopCode}&state=${desktopState}`;
+
+async function mockDesktopApproval(page: Page, atLimit = false) {
+  const requests: unknown[] = [];
+  await page.route(`http://127.0.0.1:${desktopPort}/callback?**`, (route) =>
+    route.fulfill({ body: "Вернитесь в Dictum AI Agent." }),
+  );
+  await page.route("**/api/auth/desktop/authorize", async (route) => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    if (atLimit && !body.kick_session_id) {
+      return route.fulfill({
+        json: {
+          status: "session_limit_exceeded",
+          active_sessions: [
+            { ...activeSessions[0], client_type: "web", is_current: true },
+            { ...activeSessions[1], client_type: "desktop" },
+          ],
+        },
+      });
+    }
+    return route.fulfill({ json: { status: "authorized", code: desktopCode } });
+  });
+  return requests;
+}
+
+test("desktop handoff confirms a signed-in account and asks which session to end", async ({
+  page,
+}) => {
+  await mockApi(page, { authenticated: true });
+  const requests = await mockDesktopApproval(page, true);
+  await page.goto(desktopPath);
+  await expect(
+    page.getByRole("button", { name: "Продолжить как doctor@clinic.kz" }),
+  ).toBeVisible();
+  expect(requests).toHaveLength(0);
+  await page.getByRole("button", { name: "Продолжить как doctor@clinic.kz" }).click();
+  await expect(page.getByText("Текущий браузер", { exact: true })).toBeVisible();
+  const agent = page.locator("article", { hasText: "Dictum AI Agent" });
+  await agent.getByRole("button", { name: "Завершить сессию и войти" }).click();
+  await expect(page).toHaveURL(desktopCallback);
+  expect(requests).toEqual([
+    { port: desktopPort, code_challenge: desktopChallenge, expected_user_id: "doctor" },
+    {
+      port: desktopPort,
+      code_challenge: desktopChallenge,
+      expected_user_id: "doctor",
+      kick_session_id: "two",
+    },
+  ]);
+});
+
+test("desktop handoff resumes automatically after 2FA and required password change", async ({
+  page,
+}) => {
+  await mockApi(page, { authenticated: true, temporary: true });
+  const requests = await mockDesktopApproval(page);
+  await page.goto(desktopPath);
+  await page.getByRole("button", { name: "Выйти" }).click();
+  await page.getByLabel("Email", { exact: true }).fill("doctor@clinic.kz");
+  await page.getByLabel("Пароль", { exact: true }).fill("Temporary1!");
+  await page.getByRole("button", { name: "Войти", exact: true }).click();
+  await verify(page);
+  await expect(page).toHaveURL(desktopPath);
+  expect(requests).toHaveLength(0);
+  await page.getByLabel("Текущий пароль", { exact: true }).fill("Temporary1!");
+  await page.getByLabel("Новый пароль", { exact: true }).fill("Permanent2&");
+  await page.getByLabel("Повторите новый пароль", { exact: true }).fill("Permanent2&");
+  await page.getByRole("button", { name: "Сохранить и продолжить" }).click();
+  await expect(page).toHaveURL(desktopCallback);
+  expect(requests).toHaveLength(1);
+});
+
+test("desktop handoff can switch accounts and rejects a malformed link", async ({ page }) => {
+  await mockApi(page, { authenticated: true, trusted: true });
+  const requests = await mockDesktopApproval(page);
+  await page.goto(`${desktopPath}&port=65536`);
+  await expect(page.getByRole("heading", { name: "Ссылка для входа недействительна" })).toBeVisible();
+  await page.goto(desktopPath);
+  await page.getByRole("button", { name: "Войти под другим аккаунтом" }).click();
+  await expect(page.getByLabel("Email", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(desktopPath);
+  expect(requests).toHaveLength(0);
+});
+
 test("trusted browser completes login without requesting a code", async ({
   page,
 }) => {
