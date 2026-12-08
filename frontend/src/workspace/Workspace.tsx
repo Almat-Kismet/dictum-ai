@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import {
   Link,
   NavLink,
+  Navigate,
   Outlet,
   Route,
   Routes,
@@ -15,6 +16,7 @@ import { useAction } from "../hooks/useAction";
 import { Home } from "../pages/Home";
 import { History } from "../pages/History";
 import { RecordingDetail } from "../pages/RecordingDetail";
+import { RegisterAccount } from "../pages/RegisterAccount";
 import { Settings } from "../pages/Settings";
 import { Templates } from "../pages/Templates";
 import { TemplateEditor } from "../pages/TemplateEditor";
@@ -153,6 +155,18 @@ export function Workspace({
             <Route
               path="settings"
               element={<Settings user={user} onSessionEnded={onSessionEnded} />}
+            />
+            <Route
+              path="settings/accounts/new"
+              element={
+                user.can_register_accounts === true ? (
+                  <RegisterAccount
+                    onExpired={() => onSessionEnded("expired")}
+                  />
+                ) : (
+                  <Navigate to="/settings" replace />
+                )
+              }
             />
             <Route path="settings/templates" element={<Templates />} />
             <Route

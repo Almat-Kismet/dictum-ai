@@ -35,6 +35,13 @@ from database import (  # noqa: E402
 
 PASSWORD = "Temporary1!"
 NEW_PASSWORD = "Permanent2&"
+REGISTRAR_EMAIL = "almat.kismet@dictum.kz"
+ACCOUNT_REGISTRATION = {
+    "email": "new@clinic.kz",
+    "temporary_password": PASSWORD,
+    "first_name": " Айдана ",
+    "last_name": " Сәрсенова ",
+}
 DESKTOP_PORT = 49152
 VERIFIER = "v" * 43
 PKCE_CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).decode()[:-1]
@@ -132,6 +139,20 @@ class AuthTestCase(unittest.IsolatedAsyncioTestCase):
             headers={"Authorization": f"Bearer {token}"},
             json={"code": code or self.mail.call_args.args[1], **extra},
         )
+
+    async def sign_in_as_registrar(self):
+        async with self.sessions() as db:
+            db.add(User(
+                id="registrar",
+                email=REGISTRAR_EMAIL,
+                full_name="Test Registrar",
+                hashed_password=self.password_hash,
+            ))
+            await db.commit()
+        login = await self.browser_login(email=REGISTRAR_EMAIL)
+        self.assertEqual(login.status_code, 200, login.text)
+        verified = await self.verify(login.json()["pre_auth_token"])
+        self.assertEqual(verified.status_code, 200, verified.text)
 
     async def add_session(self, session_id, user_id="doctor", hours_old=0):
         async with self.sessions() as db:
@@ -256,6 +277,107 @@ class DesktopAuthTests(AuthTestCase):
         self.assertEqual((await self.exchange_desktop(code)).status_code, 401)
 
 
+class AccountRegistrationTests(AuthTestCase):
+    endpoint = "/auth/admin/accounts"
+
+    async def test_registration_requires_the_exact_login_and_a_full_session(self):
+        self.assertEqual(
+            (await self.client.post(self.endpoint, json=ACCOUNT_REGISTRATION)).status_code,
+            401,
+        )
+        self.assertEqual(
+            (await self.client.post("/auth/register", json=ACCOUNT_REGISTRATION)).status_code,
+            404,
+        )
+        async with self.sessions() as db:
+            doctor = await db.get(User, "doctor")
+            doctor.role = "superadmin"
+            doctor.email = "Almat.Kismet@dictum.kz"
+            await db.commit()
+        login = await self.browser_login(email="Almat.Kismet@dictum.kz")
+        await self.verify(login.json()["pre_auth_token"])
+        self.assertFalse((await self.client.get("/auth/me")).json()["can_register_accounts"])
+        self.assertEqual(
+            (await self.client.post(self.endpoint, json=ACCOUNT_REGISTRATION)).status_code,
+            403,
+        )
+
+        await self.sign_in_as_registrar()
+        async with self.sessions() as db:
+            registrar = await db.get(User, "registrar")
+            registrar.is_temporary_password = True
+            await db.commit()
+        self.assertFalse((await self.client.get("/auth/me")).json()["can_register_accounts"])
+        self.assertEqual(
+            (await self.client.post(self.endpoint, json=ACCOUNT_REGISTRATION)).status_code,
+            403,
+        )
+
+    async def test_creates_doctor_and_requires_password_change_after_2fa(self):
+        await self.sign_in_as_registrar()
+        self.assertTrue((await self.client.get("/auth/me")).json()["can_register_accounts"])
+
+        created = await self.client.post(self.endpoint, json=ACCOUNT_REGISTRATION)
+        self.assertEqual(created.status_code, 201, created.text)
+        user_id = created.json()["user_id"]
+        self.assertEqual(created.json(), {"user_id": user_id})
+        self.assertEqual((await self.client.get("/auth/me")).json()["user_id"], "registrar")
+        duplicate = await self.client.post(self.endpoint, json=ACCOUNT_REGISTRATION)
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertIn("уже существует", duplicate.json()["detail"])
+
+        async with self.sessions() as db:
+            user = await db.get(User, user_id)
+            self.assertEqual(user.full_name, "Айдана Сәрсенова")
+            self.assertTrue(user.is_active)
+            self.assertTrue(user.is_temporary_password)
+            self.assertIsNone(user.subscription_expires_at)
+            self.assertEqual(user.role, "doctor")
+            self.assertNotEqual(user.hashed_password, PASSWORD)
+            self.assertTrue(auth.verify_password(PASSWORD, user.hashed_password))
+            audit = (await db.scalars(select(AuditLog).where(
+                AuditLog.action == "account_created"
+            ))).one()
+            self.assertEqual(audit.user_id, "registrar")
+
+        await self.client.post("/auth/logout")
+        login = await self.browser_login(email=ACCOUNT_REGISTRATION["email"])
+        self.assertEqual(login.json()["status"], "2fa_required")
+        self.assertEqual(self.mail.call_args.args[0], ACCOUNT_REGISTRATION["email"])
+        self.assertEqual((await self.verify(login.json()["pre_auth_token"])).status_code, 200)
+        self.assertTrue((await self.client.get("/auth/me")).json()["is_temporary_password"])
+        self.assertEqual((await self.client.get("/working-api")).status_code, 403)
+
+        changed = await self.client.post(
+            "/auth/change-password",
+            json={"old_password": PASSWORD, "new_password": NEW_PASSWORD},
+        )
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual((await self.client.get("/working-api")).json()["user_id"], user_id)
+        self.assertEqual((await self.client.get("/auth/subscription_status")).json()["status"], "expired")
+
+    async def test_invalid_input_does_not_echo_password_or_create_an_account(self):
+        await self.sign_in_as_registrar()
+        missing_name = ACCOUNT_REGISTRATION.copy()
+        del missing_name["first_name"]
+        for payload, status in (
+            (missing_name, 422),
+            ({**ACCOUNT_REGISTRATION, "email": "invalid"}, 422),
+            ({**ACCOUNT_REGISTRATION, "last_name": "   "}, 422),
+            ({**ACCOUNT_REGISTRATION, "first_name": "A\x00B"}, 422),
+            ({**ACCOUNT_REGISTRATION, "temporary_password": "weak"}, 400),
+            ({**ACCOUNT_REGISTRATION, "role": "superadmin"}, 422),
+        ):
+            with self.subTest(status=status):
+                response = await self.client.post(self.endpoint, json=payload)
+                self.assertEqual(response.status_code, status, response.text)
+                self.assertNotIn(payload["temporary_password"], response.text)
+        async with self.sessions() as db:
+            self.assertIsNone(await db.scalar(select(User).where(
+                User.email == ACCOUNT_REGISTRATION["email"]
+            )))
+
+
 class AuthTests(AuthTestCase):
     async def test_me_returns_the_current_account_and_utc_expiration(self):
         expiration = datetime(2026, 11, 29, 21, 15)
@@ -270,6 +392,7 @@ class AuthTests(AuthTestCase):
             "user_id": "doctor",
             "is_temporary_password": False,
             "email": "doctor@clinic.kz",
+            "can_register_accounts": False,
             "subscription_expires_at": "2026-11-29T21:15:00+00:00",
         })
 
@@ -802,6 +925,14 @@ class PostgresConcurrencyTests(AuthTestCase):
         token = await self.login()
         results = await asyncio.gather(self.verify(token), self.verify(token))
         self.assertCountEqual([r.status_code for r in results], [200, 401])
+
+    async def test_parallel_registration_creates_one_account(self):
+        await self.sign_in_as_registrar()
+        responses = await asyncio.gather(*(
+            self.client.post("/auth/admin/accounts", json=ACCOUNT_REGISTRATION)
+            for _ in range(2)
+        ))
+        self.assertCountEqual([response.status_code for response in responses], [201, 409])
 
     async def test_parallel_trusted_logins_cannot_exceed_session_limit(self):
         await self.remember_browser()

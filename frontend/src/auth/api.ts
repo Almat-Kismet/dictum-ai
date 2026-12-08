@@ -12,7 +12,14 @@ export interface CurrentUser {
   user_id: string;
   is_temporary_password: boolean;
   email: string;
+  can_register_accounts?: boolean;
   subscription_expires_at: string | null;
+}
+interface AccountRegistration {
+  email: string;
+  temporary_password: string;
+  first_name: string;
+  last_name: string;
 }
 export interface ChallengeResponse {
   status: "2fa_required";
@@ -131,6 +138,8 @@ const isUser = (data: Record<string, unknown>) =>
   typeof data.is_temporary_password === "boolean" &&
   typeof data.email === "string" &&
   data.email.length > 0 &&
+  (data.can_register_accounts === undefined ||
+    typeof data.can_register_accounts === "boolean") &&
   (data.subscription_expires_at === null ||
     (typeof data.subscription_expires_at === "string" &&
       Number.isFinite(Date.parse(data.subscription_expires_at))));
@@ -158,6 +167,12 @@ const isVerification = (data: Record<string, unknown>) =>
 
 export const api = {
   me: () => request<CurrentUser>("/auth/me", {}, isUser),
+  registerAccount: (account: AccountRegistration) =>
+    request<{ user_id: string }>(
+      "/auth/admin/accounts",
+      json(account),
+      (data) => typeof data.user_id === "string" && data.user_id.length > 0,
+    ),
   authorizeDesktop: (
     port: number,
     codeChallenge: string,

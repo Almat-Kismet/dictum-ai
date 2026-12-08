@@ -9,20 +9,28 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, Request, Response
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    SecretStr,
+    StringConstraints,
+    ValidationError,
+)
 from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import (
     AuditLog,
     AuthCode,
-    Clinic,
     DesktopAuthGrant,
     Job,
     LoginAttempt,
@@ -49,6 +57,7 @@ PRE_AUTH_TOKEN_MINUTES = 5
 CODE_TTL_MINUTES = 5
 RESEND_COOLDOWN_SECONDS = 60
 DESKTOP_CODE_TTL_SECONDS = 60
+ACCOUNT_REGISTRATION_EMAIL = "almat.kismet@dictum.kz"
 LOCKOUT_MESSAGE = "Слишком много неудачных попыток. Попробуйте через 15 минут"
 SMTP_SERVER = os.getenv("SMTP_SERVER")
 SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
@@ -82,12 +91,16 @@ PASSWORD_REGEX = re.compile(
 )
 
 
-class UserCreate(BaseModel):
+AccountName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class AccountRegistration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     email: EmailStr
-    password: str
-    full_name: str
-    specialization: Optional[str] = None
-    clinic_id: Optional[str] = None
+    temporary_password: SecretStr
+    first_name: AccountName
+    last_name: AccountName
 
 
 class ChangePasswordRequest(BaseModel):
@@ -297,41 +310,61 @@ def clear_auth_cookie(response: Response) -> None:
     )
 
 
-@auth_router.post("/register")
-async def register_user(user_data: UserCreate, db: AsyncSession = Depends(get_db)):
-    validate_password_strength(user_data.password)
+def can_register_accounts(user: User) -> bool:
+    return user.email == ACCOUNT_REGISTRATION_EMAIL and not user.is_temporary_password
 
-    result = await db.execute(select(User).where(User.email == user_data.email))
-    if result.scalar_one_or_none():
-        raise HTTPException(status_code=400, detail="Email already registered")
 
-    if user_data.clinic_id:
-        clinic_result = await db.execute(
-            select(Clinic).where(Clinic.id == user_data.clinic_id)
-        )
-        if not clinic_result.scalar_one_or_none():
-            raise HTTPException(status_code=400, detail="Clinic not found")
+@auth_router.post(
+    "/admin/accounts",
+    status_code=201,
+    openapi_extra={"requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": AccountRegistration.model_json_schema()}},
+    }},
+)
+async def register_account(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    if not can_register_accounts(current_user):
+        raise HTTPException(403, "Доступ к регистрации аккаунтов закрыт.")
 
-    hashed_pwd = await asyncio.to_thread(get_password_hash, user_data.password)
+    # Default request validation can include the submitted password in the error response.
+    try:
+        registration = AccountRegistration.model_validate_json(await request.body())
+    except ValidationError:
+        raise HTTPException(
+            422, "Проверьте Email, временный пароль, имя и фамилию."
+        ) from None
+
+    full_name = f"{registration.first_name} {registration.last_name}"
+    if "\x00" in full_name:
+        raise HTTPException(422, "Проверьте имя и фамилию.")
+
+    password = registration.temporary_password.get_secret_value()
+    validate_password_strength(password)
+    hashed_password = await asyncio.to_thread(get_password_hash, password)
     new_user = User(
-        email=user_data.email,
-        hashed_password=hashed_pwd,
-        full_name=user_data.full_name,
-        specialization=user_data.specialization,
-        clinic_id=user_data.clinic_id,
+        email=registration.email,
+        hashed_password=hashed_password,
+        full_name=full_name,
         role="doctor",
-        is_temporary_password=False,
+        is_temporary_password=True,
     )
     db.add(new_user)
-    await db.commit()
-    await db.refresh(new_user)
-
-    return {
-        "status": "success",
-        "user_id": str(new_user.id),
-        "role": new_user.role,
-        "detail": "Аккаунт создан. Войдите с email и паролем.",
-    }
+    add_audit(db, request, current_user.id, "account_created")
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        existing_id = await db.scalar(
+            select(User.id).where(User.email == registration.email)
+        )
+        if existing_id is not None:
+            raise HTTPException(409, "Аккаунт с таким Email уже существует.") from None
+        raise
+    return {"user_id": new_user.id}
 
 
 def decode_pre_auth_token(token: Optional[str]) -> dict:
@@ -869,6 +902,7 @@ async def get_me(current_user: User = Depends(get_authenticated_user)):
         "user_id": str(current_user.id),
         "is_temporary_password": current_user.is_temporary_password,
         "email": current_user.email,
+        "can_register_accounts": can_register_accounts(current_user),
         "subscription_expires_at": (
             expiration.replace(tzinfo=timezone.utc).isoformat()
             if expiration is not None
