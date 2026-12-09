@@ -34,7 +34,11 @@ def placement_rect(rect: QRect) -> Rect:
 
 class FloatingWindow(QWidget):
     def __init__(
-        self, settings: QSettings | None = None, auth_service: AuthService | None = None
+        self,
+        settings: QSettings | None = None,
+        auth_service: AuthService | None = None,
+        *,
+        hide_on_close: bool = False,
     ) -> None:
         super().__init__(
             None,
@@ -45,6 +49,7 @@ class FloatingWindow(QWidget):
             | Qt.WindowType.WindowCloseButtonHint,
         )
         self._settings = settings if settings is not None else QSettings()
+        self._hide_on_close = hide_on_close
         self._ready = False
         self._closing = False
         self._normal_rect = QRect()
@@ -191,7 +196,15 @@ class FloatingWindow(QWidget):
             self._ensure_visible()
             if self._mac_policy is not None:
                 self._mac_policy.schedule()
-            self.intro.start()  # Idempotent: restoring from the taskbar never repeats the intro.
+            self.intro.start()  # Idempotent when restoring the window.
+
+    def show_and_activate(self) -> None:
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
 
     def _show_auth(self) -> None:
         if self._closing or self.stack.currentWidget() is not self.intro:
@@ -202,11 +215,8 @@ class FloatingWindow(QWidget):
 
     def _show_history(self, activate: bool) -> None:
         self.stack.setCurrentWidget(self.history)
-        if activate:
-            if self.isMinimized():
-                self.showNormal()
-            self.raise_()
-            self.activateWindow()
+        if activate and self.isVisible():
+            self.show_and_activate()
 
     def _show_consultation(self, consultation: Consultation) -> None:
         if self.stack.currentWidget() is self.history:
@@ -260,5 +270,6 @@ class FloatingWindow(QWidget):
         logger.info("Window closed; animations and timers stopped")
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        self.shutdown()
+        if not self._hide_on_close:
+            self.shutdown()
         super().closeEvent(event)
