@@ -76,7 +76,7 @@ class FloatingWindow(QWidget):
         self.intro = IntroScreen(self.stack)
         self.auth = AuthScreen(self.stack)
         self.history = HistoryScreen(self.stack)
-        self.consultation = ConsultationScreen(self.stack)
+        self.consultation = ConsultationScreen(self._settings, self.stack)
         self.stack.addWidget(self.intro)
         self.stack.addWidget(self.auth)
         self.stack.addWidget(self.history)
@@ -84,6 +84,7 @@ class FloatingWindow(QWidget):
         self._auth_controller = AuthController(
             self.auth,
             self.history,
+            self.consultation,
             auth_service if auth_service is not None else AuthService(),
             self,
         )
@@ -209,11 +210,13 @@ class FloatingWindow(QWidget):
 
     def _show_consultation(self, consultation: Consultation) -> None:
         if self.stack.currentWidget() is self.history:
-            self.consultation.present(consultation)
             self.stack.setCurrentWidget(self.consultation)
+            self.consultation.present(consultation)
             self.consultation.back_button.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _back_to_history(self) -> None:
+        self._auth_controller.leave_consultation()
+        self.consultation.clear()
         self.stack.setCurrentWidget(self.history)
         self.history.restore_focus()
 
@@ -250,6 +253,7 @@ class FloatingWindow(QWidget):
             self._mac_policy.stop()
         self.intro.stop()
         self._auth_controller.stop()
+        self.consultation.clear()
         self.gestures.end()
         self._save_timer.stop()
         self._save_geometry()

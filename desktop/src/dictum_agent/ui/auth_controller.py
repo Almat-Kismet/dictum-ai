@@ -11,19 +11,26 @@ from PyQt6.QtGui import QDesktopServices
 
 from dictum_agent.auth import AuthError, AuthResult, AuthService, SessionExpired
 from dictum_agent.auth_callback import LoginCancelled
-from dictum_agent.consultations import Consultation
+from dictum_agent.consultations import Consultation, ConsultationResult
 from dictum_agent.ui.auth_screen import AuthScreen
+from dictum_agent.ui.consultation_screen import ConsultationScreen
 from dictum_agent.ui.history_screen import HistoryScreen
 
 logger = logging.getLogger(__name__)
-Operation = Literal["restore", "login", "logout", "history"]
+Operation = Literal["restore", "login", "logout", "history", "consultation"]
+WorkerResult = AuthResult | tuple[Consultation, ...] | ConsultationResult
+
+
+@dataclass(frozen=True)
+class ConsultationLoad:
+    job_id: str
 
 
 @dataclass(frozen=True)
 class WorkerUpdate:
     kind: Literal["browser", "exchanging", "done", "error", "expired"]
     message: str = ""
-    result: AuthResult | tuple[Consultation, ...] | None = None
+    result: WorkerResult | None = None
 
 
 class AuthController(QObject):
@@ -31,14 +38,22 @@ class AuthController(QObject):
     signed_out = pyqtSignal()
 
     def __init__(
-        self, auth: AuthScreen, history: HistoryScreen, service: AuthService, parent: QObject
+        self,
+        auth: AuthScreen,
+        history: HistoryScreen,
+        consultation: ConsultationScreen,
+        service: AuthService,
+        parent: QObject,
     ) -> None:
         super().__init__(parent)
         self._auth = auth
         self._history = history
+        self._consultation = consultation
         self._service = service
         self._updates: SimpleQueue[WorkerUpdate] = SimpleQueue()
         self._operation: Operation | None = None
+        self._requested_consultation: ConsultationLoad | None = None
+        self._active_consultation: ConsultationLoad | None = None
         self._cancelled = Event()
         self._cancel_message = ""
         self._retry_restore = False
@@ -49,6 +64,7 @@ class AuthController(QObject):
         auth.cancel_button.clicked.connect(self._cancel)
         history.logout_button.clicked.connect(self._logout)
         history.refresh_requested.connect(self._load_history)
+        consultation.load_requested.connect(self._load_consultation)
 
     def restore(self) -> None:
         if self._operation is None:
@@ -75,6 +91,20 @@ class AuthController(QObject):
             self._history.show_loading()
             self._start("history")
 
+    def _load_consultation(self, job_id: str) -> None:
+        self._requested_consultation = ConsultationLoad(job_id)
+        self._start_requested_consultation()
+
+    def _start_requested_consultation(self) -> None:
+        request = self._requested_consultation
+        if self._operation is None and request is not None:
+            self._active_consultation = request
+            self._history.set_busy(True, allow_open=True)
+            self._start("consultation", job_id=request.job_id)
+
+    def leave_consultation(self) -> None:
+        self._requested_consultation = None
+
     def _cancel(self) -> None:
         self._stop_login("Вход отменён.")
 
@@ -84,25 +114,26 @@ class AuthController(QObject):
         self._cancelled.set()
 
     def stop(self) -> None:
+        self.leave_consultation()
         self._cancelled.set()
         self._poll_timer.stop()
 
-    def _start(self, operation: Operation) -> None:
+    def _start(self, operation: Operation, *, job_id: str = "") -> None:
         self._operation = operation
         self._cancelled = Event()
         self._cancel_message = ""
         Thread(
             target=self._run,
-            args=(operation, self._cancelled),
+            args=(operation, self._cancelled, job_id),
             name=f"dictum-auth-{operation}",
             daemon=True,
         ).start()
         self._poll_timer.start()
 
-    def _run(self, operation: Operation, cancelled: Event) -> None:
+    def _run(self, operation: Operation, cancelled: Event, job_id: str) -> None:
         # The worker only writes to the queue. Qt widgets and browser launch stay on the GUI thread.
         try:
-            result: AuthResult | tuple[Consultation, ...]
+            result: WorkerResult
             match operation:
                 case "restore":
                     result = self._service.restore()
@@ -116,6 +147,8 @@ class AuthController(QObject):
                     result = self._service.logout()
                 case "history":
                     result = self._service.history()
+                case "consultation":
+                    result = self._service.consultation(job_id)
         except LoginCancelled:
             self._updates.put(WorkerUpdate("done", result=AuthResult()))
         except SessionExpired as error:
@@ -128,7 +161,8 @@ class AuthController(QObject):
                 WorkerUpdate("error", "Не удалось выполнить запрос. Попробуйте ещё раз.")
             )
         else:
-            self._updates.put(WorkerUpdate("done", result=result))
+            if operation != "consultation" or not cancelled.is_set():
+                self._updates.put(WorkerUpdate("done", result=result))
 
     def _poll(self) -> None:
         while True:
@@ -154,6 +188,8 @@ class AuthController(QObject):
         result = update.result
         if update.kind == "expired":
             self._signed_out(update.message)
+        elif operation == "consultation":
+            self._finish_consultation(update)
         elif operation == "history":
             self._history.set_busy(False)
             if isinstance(result, tuple):
@@ -175,7 +211,23 @@ class AuthController(QObject):
             message = result.message if isinstance(result, AuthResult) else ""
             self._auth.present(self._cancel_message or update.message or message)
 
+    def _finish_consultation(self, update: WorkerUpdate) -> None:
+        active = self._active_consultation
+        self._active_consultation = None
+        if active is self._requested_consultation:
+            self._requested_consultation = None
+            if isinstance(update.result, ConsultationResult):
+                self._consultation.show_result(update.result)
+            else:
+                self._consultation.show_error(update.message)
+        if self._requested_consultation is None:
+            self._history.set_busy(False)
+        else:
+            self._start_requested_consultation()
+
     def _signed_out(self, message: str) -> None:
+        self.leave_consultation()
+        self._active_consultation = None
         self._history.present()
         self._history.clear()
         self._auth.present(message)

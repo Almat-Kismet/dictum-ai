@@ -11,12 +11,17 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Event
 from typing import Protocol
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
 from dictum_agent.auth_callback import BROWSER_TIMEOUT_SECONDS, CallbackServer, LoginCancelled
-from dictum_agent.consultations import Consultation, parse_history
+from dictum_agent.consultations import (
+    Consultation,
+    ConsultationResult,
+    parse_consultation_result,
+    parse_history,
+)
 
 logger = logging.getLogger(__name__)
 BEARER_TOKEN = re.compile(r"[A-Za-z0-9._~-]{1,2048}")
@@ -224,18 +229,31 @@ class AuthService:
         return AuthResult()
 
     def history(self) -> tuple[Consultation, ...]:
-        token = self._token
-        if token is None:
-            raise SessionExpired("Сессия истекла. Войдите заново.")
-        response = self._request("GET", "/jobs/history", token=token)
-        if response.status_code == 401:
-            self._token = None
-            self.credentials.clear(token)
-            raise SessionExpired("Сессия истекла. Войдите заново.")
+        response = self._get_for_session("/jobs/history")
         try:
             return parse_history(self._response_json(response))
         except ValueError:
             raise AuthError("Сервер вернул некорректный ответ. Попробуйте ещё раз.") from None
+
+    def consultation(self, job_id: str) -> ConsultationResult:
+        response = self._get_for_session(f"/status/{quote(job_id, safe='')}")
+        if response.status_code in {403, 404, 410}:
+            return ConsultationResult("unavailable")
+        try:
+            return parse_consultation_result(self._json_success(response))
+        except ValueError:
+            raise AuthError("Сервер вернул некорректный ответ. Попробуйте ещё раз.") from None
+
+    def _get_for_session(self, path: str) -> httpx.Response:
+        token = self._token
+        if token is None:
+            raise SessionExpired("Сессия истекла. Войдите заново.")
+        response = self._request("GET", path, token=token)
+        if response.status_code == 401:
+            self._token = None
+            self.credentials.clear(token)
+            raise SessionExpired("Сессия истекла. Войдите заново.")
+        return response
 
     def _request(
         self, method: str, path: str, *, token: str | None = None, body: dict | None = None

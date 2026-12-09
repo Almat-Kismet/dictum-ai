@@ -195,3 +195,6 @@ cython_debug/
 /frontend/test-results/
 /frontend/tsconfig.tsbuildinfo
 /frontend/node_modules
+
+# Local QA specification
+/QA_SPECS.md

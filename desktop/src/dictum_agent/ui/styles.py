@@ -29,6 +29,7 @@ QLabel#introSubtitle { color: #677067; font-size: 14px; }
 QLabel#authTitle { font-size: 23px; font-weight: 600; }
 QLabel#historyTitle { font-size: 18px; font-weight: 600; }
 QLabel#consultationTime { font-size: 18px; font-weight: 600; }
+QLabel#reportTitle { font-weight: 600; }
 QLabel#description { color: #677067; font-size: 13px; }
 QLabel#notice {
     background: #E8F0E5;
@@ -45,7 +46,7 @@ QToolButton {
 QToolButton:hover { background: #E8ECE2; }
 QToolButton:pressed { background: #DEDFD5; }
 QToolButton:focus { border-color: #328660; }
-QPushButton#signIn {
+QPushButton#signIn, QPushButton#insertReport {
     color: #FFFEFA;
     background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0,
                                 stop: 0 #328660, stop: 1 #318098);
@@ -55,16 +56,17 @@ QPushButton#signIn {
     font-size: 13px;
     font-weight: 600;
 }
-QPushButton#signIn:hover {
+QPushButton#signIn:hover, QPushButton#insertReport:hover {
     background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0,
                                 stop: 0 #2C7856, stop: 1 #2B7187);
 }
-QPushButton#signIn:pressed {
+QPushButton#signIn:pressed, QPushButton#insertReport:pressed {
     background: qlineargradient(x1: 0, y1: 0, x2: 1, y2: 0,
                                 stop: 0 #256649, stop: 1 #256174);
 }
-QPushButton#signIn:focus { border-color: #9CAF9C; }
+QPushButton#signIn:focus, QPushButton#insertReport:focus { border-color: #9CAF9C; }
 QPushButton#signIn:disabled { background: #537C72; }
+QPushButton#insertReport:disabled { background: #E3E8DE; color: #677067; }
 QPushButton#secondary {
     color: #276556;
     background: #E8F0E5;
@@ -91,4 +93,11 @@ QListWidget#consultationList::item:selected {
     color: #252D2C;
     background: #E8F0E5;
 }
+QTextEdit#reportPreview, QFrame#reportStatusPanel {
+    background: #FFFEFA;
+    border: 1px solid #DEDFD5;
+    border-radius: 10px;
+}
+QTextEdit#reportPreview:focus { border-color: #328660; }
+QCheckBox:disabled { color: #677067; }
 """

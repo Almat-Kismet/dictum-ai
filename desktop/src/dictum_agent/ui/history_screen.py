@@ -69,10 +69,10 @@ class HistoryScreen(QWidget):
         self.notice.setVisible(bool(notice))
         self.set_busy(busy)
 
-    def set_busy(self, busy: bool) -> None:
+    def set_busy(self, busy: bool, *, allow_open: bool = False) -> None:
         self.logout_button.setEnabled(not busy)
         self.refresh_button.setEnabled(not busy)
-        self.consultations.setEnabled(not busy)
+        self.consultations.setEnabled(not busy or allow_open)
 
     def show_loading(self) -> None:
         self.refresh_button.setText("Обновить")
