@@ -47,7 +47,14 @@ export function SessionList({
             <Icon name="device" />
           </span>
           <div className="session-details">
-            <strong>{deviceName(session.user_agent)}</strong>
+            <strong>
+              {session.client_type === "desktop"
+                ? "Dictum AI Agent"
+                : deviceName(session.user_agent)}
+            </strong>
+            {session.client_type === "web" && (
+              <span>{session.is_current ? "Текущий браузер" : "Браузер"}</span>
+            )}
             <span>IP: {maskIP(session.ip_address)}</span>
             <span>
               Вход:{" "}

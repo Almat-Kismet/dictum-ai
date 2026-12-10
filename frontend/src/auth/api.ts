@@ -12,7 +12,14 @@ export interface CurrentUser {
   user_id: string;
   is_temporary_password: boolean;
   email: string;
+  can_register_accounts?: boolean;
   subscription_expires_at: string | null;
+}
+interface AccountRegistration {
+  email: string;
+  temporary_password: string;
+  first_name: string;
+  last_name: string;
 }
 export interface ChallengeResponse {
   status: "2fa_required";
@@ -25,7 +32,12 @@ export interface ActiveSession {
   ip_address: string;
   user_agent: string;
   created_at: string;
+  client_type?: "web" | "desktop";
+  is_current?: boolean;
 }
+export type DesktopAuthorization =
+  | { status: "authorized"; code: string }
+  | { status: "session_limit_exceeded"; active_sessions: ActiveSession[] };
 export type VerifyResult =
   | { status: "session_limit_exceeded"; active_sessions: ActiveSession[] }
   | { access_token: string; is_temporary_password: boolean };
@@ -126,31 +138,61 @@ const isUser = (data: Record<string, unknown>) =>
   typeof data.is_temporary_password === "boolean" &&
   typeof data.email === "string" &&
   data.email.length > 0 &&
+  (data.can_register_accounts === undefined ||
+    typeof data.can_register_accounts === "boolean") &&
   (data.subscription_expires_at === null ||
     (typeof data.subscription_expires_at === "string" &&
       Number.isFinite(Date.parse(data.subscription_expires_at))));
+const isSessionLimit = (data: Record<string, unknown>) =>
+  data.status === "session_limit_exceeded" &&
+  Array.isArray(data.active_sessions) &&
+  data.active_sessions.length > 0 &&
+  data.active_sessions.every((session: unknown) => {
+    if (!session || typeof session !== "object") return false;
+    const item = session as Record<string, unknown>;
+    return (
+      typeof item.id === "string" &&
+      typeof item.ip_address === "string" &&
+      typeof item.user_agent === "string" &&
+      typeof item.created_at === "string" &&
+      Number.isFinite(Date.parse(item.created_at))
+    );
+  });
 const isVerification = (data: Record<string, unknown>) =>
   (data.status === undefined &&
     typeof data.access_token === "string" &&
     data.access_token.length > 0 &&
     typeof data.is_temporary_password === "boolean") ||
-  (data.status === "session_limit_exceeded" &&
-    Array.isArray(data.active_sessions) &&
-    data.active_sessions.length > 0 &&
-    data.active_sessions.every((session: unknown) => {
-      if (!session || typeof session !== "object") return false;
-      const item = session as Record<string, unknown>;
-      return (
-        typeof item.id === "string" &&
-        typeof item.ip_address === "string" &&
-        typeof item.user_agent === "string" &&
-        typeof item.created_at === "string" &&
-        Number.isFinite(Date.parse(item.created_at))
-      );
-    }));
+  isSessionLimit(data);
 
 export const api = {
   me: () => request<CurrentUser>("/auth/me", {}, isUser),
+  registerAccount: (account: AccountRegistration) =>
+    request<{ user_id: string }>(
+      "/auth/admin/accounts",
+      json(account),
+      (data) => typeof data.user_id === "string" && data.user_id.length > 0,
+    ),
+  authorizeDesktop: (
+    port: number,
+    codeChallenge: string,
+    userId: string,
+    sessionId?: string,
+  ) =>
+    request<DesktopAuthorization>(
+      "/auth/desktop/authorize",
+      json({
+        port,
+        code_challenge: codeChallenge,
+        expected_user_id: userId,
+        kick_session_id: sessionId,
+      }),
+      (data) =>
+        (data.status === "authorized" &&
+          typeof data.code === "string" &&
+          /^[A-Za-z0-9_-]{43}$/.test(data.code)) ||
+        isSessionLimit(data),
+    ),
   deleteAccount: (userId: string) =>
     request(
       "/auth/me",

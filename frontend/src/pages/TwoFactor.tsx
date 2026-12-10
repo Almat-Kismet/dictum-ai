@@ -27,7 +27,7 @@ export function TwoFactor({
 }: {
   challenge: Challenge;
   onChallenge: (data: ChallengeResponse, email: string) => void;
-  onComplete: () => Promise<void>;
+  onComplete: (email: string) => Promise<void>;
   onBack: () => void;
   onExpired: () => void;
 }) {
@@ -63,7 +63,7 @@ export function TwoFactor({
       try {
         const result = await api.verify(challenge.token, code, sessionId);
         if ("status" in result) setSessions(result.active_sessions);
-        else await onComplete();
+        else await onComplete(challenge.email);
       } catch (cause) {
         handleFailure(cause);
       }

@@ -91,33 +91,9 @@ window.apiLogin = async (email, password) => {
     }
 };
 
-window.apiRegister = async (email, password, fullName) => {
-    log("Starting registration via Admin panel context...");
-    
-    if (!window.validatePasswordPolicy(password)) {
-        alert("Пароль не соответствует требованиям безопасности!\n\nТребования:\n- Длина не менее 8 символов\n- Хотя бы одна цифра\n- Хотя бы одна заглавная буква\n- Хотя бы один специальный символ (@$!%*?&#)");
-        return "error";
-    }
-
-    try {
-        const response = await fetch('https://api.dictum.kz/auth/register', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email: email.trim(), password: password, full_name: fullName.trim() })
-        });
-        
-        if (!response.ok) {
-            const error = await response.json().catch(() => ({detail: "Reg failed"}));
-            throw new Error(error.detail || "Ошибка регистрации");
-        }
-        
-        // ИСПРАВЛЕНО: Так как регистрация административная, мы не логиним текущую сессию автоматически
-        alert("Врач успешно зарегистрирован в системе Dictum AI.");
-        return "success";
-    } catch (err) {
-        alert(err.message);
-        return "error";
-    }
+window.apiRegister = async () => {
+    alert("Регистрация аккаунтов перенесена в «Настройки» веб-приложения Dictum AI.");
+    return "error";
 };
 
 // НОВОЕ: Маскировка IP для приватности в UI

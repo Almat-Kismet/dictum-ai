@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import os
 import re
@@ -8,20 +9,29 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from typing import Optional
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, Request, Response
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    SecretStr,
+    StringConstraints,
+    ValidationError,
+)
 from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import (
     AuditLog,
     AuthCode,
-    Clinic,
+    DesktopAuthGrant,
     Job,
     LoginAttempt,
     TrustedBrowser,
@@ -29,7 +39,7 @@ from database import (
     UserSession,
     get_db,
 )
-from settings import ALLOWED_ORIGINS, COOKIE_DOMAIN, COOKIE_SECURE
+from settings import ALLOWED_ORIGINS, COOKIE_DOMAIN, COOKIE_SECURE, FRONTEND_URL
 
 TOS_VERSION = os.getenv("TOS_VERSION", "1.0")
 PRIVACY_POLICY_VERSION = os.getenv("PRIVACY_POLICY_VERSION", "1.0")
@@ -46,6 +56,8 @@ LOCKOUT_MINUTES = 15
 PRE_AUTH_TOKEN_MINUTES = 5
 CODE_TTL_MINUTES = 5
 RESEND_COOLDOWN_SECONDS = 60
+DESKTOP_CODE_TTL_SECONDS = 60
+ACCOUNT_REGISTRATION_EMAIL = "almat.kismet@dictum.kz"
 LOCKOUT_MESSAGE = "Слишком много неудачных попыток. Попробуйте через 15 минут"
 SMTP_SERVER = os.getenv("SMTP_SERVER")
 SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
@@ -79,12 +91,16 @@ PASSWORD_REGEX = re.compile(
 )
 
 
-class UserCreate(BaseModel):
+AccountName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class AccountRegistration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     email: EmailStr
-    password: str
-    full_name: str
-    specialization: Optional[str] = None
-    clinic_id: Optional[str] = None
+    temporary_password: SecretStr
+    first_name: AccountName
+    last_name: AccountName
 
 
 class ChangePasswordRequest(BaseModel):
@@ -95,6 +111,19 @@ class ChangePasswordRequest(BaseModel):
 class Verify2FARequest(BaseModel):
     code: str = Field(min_length=1, max_length=32)
     kick_session_id: Optional[str] = Field(default=None, max_length=100)
+
+
+class DesktopAuthorizeRequest(BaseModel):
+    port: int = Field(strict=True, ge=1, le=65535)
+    code_challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    expected_user_id: str = Field(min_length=1, max_length=100)
+    kick_session_id: Optional[str] = Field(default=None, max_length=100)
+
+
+class DesktopExchangeRequest(BaseModel):
+    port: int = Field(strict=True, ge=1, le=65535)
+    code: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    code_verifier: str = Field(pattern=r"^[A-Za-z0-9._~-]{43,128}$")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -211,12 +240,7 @@ async def record_failed_attempt(db: AsyncSession, user_id: str):
     ensure_not_locked(attempt)
 
 
-async def get_authenticated_user(
-    request: Request,
-    token_from_header: str = Depends(oauth2_scheme),
-    db: AsyncSession = Depends(get_db),
-):
-    token = token_from_header or request.cookies.get("access_token")
+def access_identity(token: Optional[str]) -> tuple[str, str]:
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated (Token missing)")
     try:
@@ -233,7 +257,17 @@ async def get_authenticated_user(
             raise HTTPException(status_code=401, detail="Invalid token structure")
     except JWTError as e:
         raise HTTPException(status_code=401, detail=f"Invalid token: {str(e)}")
+    return user_id, session_id
 
+
+async def get_authenticated_user(
+    request: Request,
+    token_from_header: str = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_db),
+):
+    user_id, session_id = access_identity(
+        token_from_header or request.cookies.get("access_token")
+    )
     session_result = await db.execute(
         select(UserSession).where(
             UserSession.id == session_id,
@@ -276,41 +310,61 @@ def clear_auth_cookie(response: Response) -> None:
     )
 
 
-@auth_router.post("/register")
-async def register_user(user_data: UserCreate, db: AsyncSession = Depends(get_db)):
-    validate_password_strength(user_data.password)
+def can_register_accounts(user: User) -> bool:
+    return user.email == ACCOUNT_REGISTRATION_EMAIL and not user.is_temporary_password
 
-    result = await db.execute(select(User).where(User.email == user_data.email))
-    if result.scalar_one_or_none():
-        raise HTTPException(status_code=400, detail="Email already registered")
 
-    if user_data.clinic_id:
-        clinic_result = await db.execute(
-            select(Clinic).where(Clinic.id == user_data.clinic_id)
-        )
-        if not clinic_result.scalar_one_or_none():
-            raise HTTPException(status_code=400, detail="Clinic not found")
+@auth_router.post(
+    "/admin/accounts",
+    status_code=201,
+    openapi_extra={"requestBody": {
+        "required": True,
+        "content": {"application/json": {"schema": AccountRegistration.model_json_schema()}},
+    }},
+)
+async def register_account(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    if not can_register_accounts(current_user):
+        raise HTTPException(403, "Доступ к регистрации аккаунтов закрыт.")
 
-    hashed_pwd = await asyncio.to_thread(get_password_hash, user_data.password)
+    # Default request validation can include the submitted password in the error response.
+    try:
+        registration = AccountRegistration.model_validate_json(await request.body())
+    except ValidationError:
+        raise HTTPException(
+            422, "Проверьте Email, временный пароль, имя и фамилию."
+        ) from None
+
+    full_name = f"{registration.first_name} {registration.last_name}"
+    if "\x00" in full_name:
+        raise HTTPException(422, "Проверьте имя и фамилию.")
+
+    password = registration.temporary_password.get_secret_value()
+    validate_password_strength(password)
+    hashed_password = await asyncio.to_thread(get_password_hash, password)
     new_user = User(
-        email=user_data.email,
-        hashed_password=hashed_pwd,
-        full_name=user_data.full_name,
-        specialization=user_data.specialization,
-        clinic_id=user_data.clinic_id,
+        email=registration.email,
+        hashed_password=hashed_password,
+        full_name=full_name,
         role="doctor",
-        is_temporary_password=False,
+        is_temporary_password=True,
     )
     db.add(new_user)
-    await db.commit()
-    await db.refresh(new_user)
-
-    return {
-        "status": "success",
-        "user_id": str(new_user.id),
-        "role": new_user.role,
-        "detail": "Аккаунт создан. Войдите с email и паролем.",
-    }
+    add_audit(db, request, current_user.id, "account_created")
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        existing_id = await db.scalar(
+            select(User.id).where(User.email == registration.email)
+        )
+        if existing_id is not None:
+            raise HTTPException(409, "Аккаунт с таким Email уже существует.") from None
+        raise
+    return {"user_id": new_user.id}
 
 
 def decode_pre_auth_token(token: Optional[str]) -> dict:
@@ -508,6 +562,46 @@ async def verify_2fa(
     )
 
 
+def session_limit_response(
+    sessions: list[UserSession], current_session_id: Optional[str] = None
+) -> dict:
+    return {
+        "status": "session_limit_exceeded",
+        "active_sessions": [
+            {
+                "id": session.id,
+                "ip_address": session.ip_address or "unknown",
+                "user_agent": session.user_agent or "Unknown device",
+                "created_at": session.created_at.isoformat() + "Z",
+                "client_type": session.client_type,
+                "is_current": session.id == current_session_id,
+            }
+            for session in sessions
+        ],
+    }
+
+
+def stage_session(
+    db: AsyncSession, user: User, request: Request, now: datetime, client_type: str
+) -> str:
+    access_token = create_access_token(
+        {"sub": user.id, "role": user.role, "clinic_id": user.clinic_id},
+        timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+    )
+    _, session_id = access_identity(access_token)
+    db.add(
+        UserSession(
+            id=session_id,
+            user_id=user.id,
+            ip_address=request.client.host if request.client else "unknown",
+            user_agent=request.headers.get("user-agent", "unknown"),
+            created_at=now,
+            client_type=client_type,
+        )
+    )
+    return access_token
+
+
 async def complete_login(
     db: AsyncSession,
     user: User,
@@ -541,35 +635,10 @@ async def complete_login(
         await db.delete(selected)
         sessions.remove(selected)
     if len(sessions) >= MAX_ACTIVE_SESSIONS:
+        result = session_limit_response(sessions)
         await db.commit()
-        return {
-            "status": "session_limit_exceeded",
-            "active_sessions": [
-                {
-                    "id": s.id,
-                    "ip_address": s.ip_address or "unknown",
-                    "user_agent": s.user_agent or "Unknown device",
-                    "created_at": s.created_at.isoformat() + "Z",
-                }
-                for s in sessions
-            ],
-        }
-    access_token = create_access_token(
-        {"sub": user.id, "role": user.role, "clinic_id": user.clinic_id},
-        timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
-    )
-    session_id = jwt.decode(access_token, SECRET_KEY, algorithms=[ALGORITHM])[
-        "session_id"
-    ]
-    db.add(
-        UserSession(
-            id=session_id,
-            user_id=user.id,
-            ip_address=request.client.host if request.client else "unknown",
-            user_agent=request.headers.get("user-agent", "unknown"),
-            created_at=now,
-        )
-    )
+        return result
+    access_token = stage_session(db, user, request, now, "web")
     browser_token = None
     if trusted is not None:
         browser_token = read_trusted_browser_token(request, user.id)
@@ -634,6 +703,114 @@ async def complete_login(
     }
 
 
+async def lock_desktop_user(db: AsyncSession, user_id: str) -> User:
+    user = await db.scalar(select(User).where(User.id == user_id).with_for_update())
+    if user is None or not user.is_active:
+        raise HTTPException(401, "Сессия истекла. Войдите заново.")
+    if user.is_temporary_password:
+        raise HTTPException(403, "Необходимо сменить временный пароль")
+    return user
+
+
+async def desktop_sessions(
+    db: AsyncSession, user_id: str, browser_id: str, now: datetime
+) -> list[UserSession]:
+    sessions = list(
+        await db.scalars(
+            select(UserSession)
+            .where(
+                UserSession.user_id == user_id,
+                UserSession.created_at
+                > now - timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES),
+            )
+            .order_by(UserSession.created_at, UserSession.id)
+            .with_for_update()
+        )
+    )
+    if not any(s.id == browser_id and s.client_type == "web" for s in sessions):
+        raise HTTPException(401, "Сессия браузера истекла. Войдите заново.")
+    return sessions
+
+
+@auth_router.post("/desktop/authorize")
+async def authorize_desktop(
+    body: DesktopAuthorizeRequest, request: Request, db: AsyncSession = Depends(get_db)
+):
+    if request.headers.get("origin") != FRONTEND_URL:
+        raise HTTPException(403, "Недопустимый источник запроса")
+    user_id, browser_id = access_identity(request.cookies.get("access_token"))
+    if user_id != body.expected_user_id:
+        raise HTTPException(409, "Аккаунт изменился. Обновите страницу, чтобы продолжить.")
+    user = await lock_desktop_user(db, user_id)
+    now = datetime.utcnow()
+    sessions = await desktop_sessions(db, user.id, browser_id, now)
+    allowed_replacement = None
+    if len(sessions) >= MAX_ACTIVE_SESSIONS:
+        if not any(s.id == body.kick_session_id for s in sessions):
+            return session_limit_response(sessions, browser_id)
+        allowed_replacement = body.kick_session_id
+    code = secrets.token_urlsafe(32)
+    db.add(
+        DesktopAuthGrant(
+            code_digest=digest_token(code),
+            user_id=user.id,
+            browser_session_id=browser_id,
+            kick_session_id=allowed_replacement,
+            port=body.port,
+            code_challenge=body.code_challenge,
+            expires_at=now + timedelta(seconds=DESKTOP_CODE_TTL_SECONDS),
+        )
+    )
+    await db.commit()
+    return {"status": "authorized", "code": code}
+
+
+@auth_router.post("/desktop/exchange")
+async def exchange_desktop(
+    body: DesktopExchangeRequest, request: Request, db: AsyncSession = Depends(get_db)
+):
+    code_digest = digest_token(body.code)
+    code_query = select(DesktopAuthGrant).where(DesktopAuthGrant.code_digest == code_digest)
+    user_id = await db.scalar(
+        select(DesktopAuthGrant.user_id).where(DesktopAuthGrant.code_digest == code_digest)
+    )
+    invalid_code = HTTPException(401, "Код входа недействителен или истёк.")
+    if user_id is None:
+        raise invalid_code
+    user = await lock_desktop_user(db, user_id)
+    grant = await db.scalar(code_query.with_for_update())
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(body.code_verifier.encode("ascii")).digest()
+    ).decode("ascii").rstrip("=")
+    if (
+        grant is None
+        or grant.port != body.port
+        or not secrets.compare_digest(grant.code_challenge, challenge)
+    ):
+        raise invalid_code
+    now = datetime.utcnow()
+    sessions = await desktop_sessions(db, user.id, grant.browser_session_id, now)
+    now = datetime.utcnow()
+    if grant.expires_at <= now:
+        raise invalid_code
+    if len(sessions) >= MAX_ACTIVE_SESSIONS:
+        selected = next((s for s in sessions if s.id == grant.kick_session_id), None)
+        if selected is None:
+            await db.delete(grant)
+            await db.commit()
+            raise HTTPException(409, "Список сессий изменился. Начните вход в агент заново.")
+        await db.delete(selected)
+    access_token = stage_session(db, user, request, now, "desktop")
+    await db.delete(grant)
+    add_audit(db, request, user.id, "desktop_login_success")
+    await db.commit()
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "expires_in": ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+    }
+
+
 @auth_router.post("/change-password")
 async def change_password(
     req_data: ChangePasswordRequest,
@@ -669,6 +846,7 @@ async def change_password(
         )
     )
     await db.execute(delete(AuthCode).where(AuthCode.user_id == user.id))
+    await db.execute(delete(DesktopAuthGrant).where(DesktopAuthGrant.user_id == user.id))
     await db.execute(delete(TrustedBrowser).where(TrustedBrowser.user_id == user.id))
     add_audit(db, request, user.id, "password_changed")
     await db.commit()
@@ -724,6 +902,7 @@ async def get_me(current_user: User = Depends(get_authenticated_user)):
         "user_id": str(current_user.id),
         "is_temporary_password": current_user.is_temporary_password,
         "email": current_user.email,
+        "can_register_accounts": can_register_accounts(current_user),
         "subscription_expires_at": (
             expiration.replace(tzinfo=timezone.utc).isoformat()
             if expiration is not None
@@ -754,6 +933,7 @@ async def delete_account(
         .values(encrypted_result=None, status="anonymized")
     )
     await db.execute(delete(UserSession).where(UserSession.user_id == user_id))
+    await db.execute(delete(DesktopAuthGrant).where(DesktopAuthGrant.user_id == user_id))
     await db.execute(
         delete(TrustedBrowser).where(TrustedBrowser.user_id == user_id)
     )

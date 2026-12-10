@@ -794,6 +794,19 @@
   padding: 8px 12px;
   flex-shrink: 0;
 }
+.account-registration-form {
+  max-width: 520px;
+  padding: clamp(16px, 4vw, 28px);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-surface);
+}
+.account-password-rules {
+  margin: -12px 0 20px;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
 /* Templates */
 .templates-page {
   padding-bottom: 70px;

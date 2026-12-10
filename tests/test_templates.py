@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from sqlalchemy import delete, select, text, update
-from test_auth import PASSWORD, AuthTestCase
+from test_auth import ACCOUNT_REGISTRATION, AuthTestCase
 
 from database import User, UserTemplate
 from template_defaults import (
@@ -157,15 +157,12 @@ class TemplateTests(AuthTestCase):
             self.assertEqual((await method(path, **kwargs)).status_code, 401)
 
     async def test_registration_and_raw_insert_seed_in_the_account_transaction(self):
+        await self.sign_in_as_registrar()
         result = await self.client.post(
-            "/auth/register",
-            json={
-                "email": "new@clinic.kz",
-                "password": PASSWORD,
-                "full_name": "New Doctor",
-            },
+            "/auth/admin/accounts",
+            json=ACCOUNT_REGISTRATION,
         )
-        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.status_code, 201, result.text)
         user_id = result.json()["user_id"]
         async with self.sessions() as db:
             items = (

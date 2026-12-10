@@ -191,3 +191,10 @@ cython_debug/
 .cursorindexingignore
 
 .DS_Store
+.pnpm-store/
+/frontend/test-results/
+/frontend/tsconfig.tsbuildinfo
+/frontend/node_modules
+
+# Local QA specification
+/QA_SPECS.md
