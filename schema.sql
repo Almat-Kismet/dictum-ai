@@ -47,7 +47,7 @@ CREATE SEQUENCE logs_id_seq
 
 CREATE TABLE clinics (
 	id varchar DEFAULT uuid_generate_v4() NOT NULL,
-	name varchar NOT NULL,
+	"name" varchar NOT NULL,
 	billing_plan varchar NULL,
 	created_at timestamp DEFAULT now() NOT NULL,
 	CONSTRAINT clinics_pkey PRIMARY KEY (id)
@@ -144,6 +144,27 @@ CREATE TABLE auth_codes (
 	CONSTRAINT auth_codes_pkey PRIMARY KEY (id),
 	CONSTRAINT auth_codes_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+
+
+-- public.desktop_auth_grants definition
+
+-- Drop table
+
+-- DROP TABLE desktop_auth_grants;
+
+CREATE TABLE desktop_auth_grants (
+	code_digest varchar(64) NOT NULL,
+	user_id varchar NOT NULL,
+	browser_session_id varchar NOT NULL,
+	kick_session_id varchar NULL,
+	port int4 NOT NULL,
+	code_challenge varchar(43) NOT NULL,
+	expires_at timestamp NOT NULL,
+	CONSTRAINT desktop_auth_grants_pkey PRIMARY KEY (code_digest),
+	CONSTRAINT desktop_auth_grants_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX ix_desktop_auth_grants_expires_at ON public.desktop_auth_grants USING btree (expires_at);
+CREATE INDEX ix_desktop_auth_grants_user_id ON public.desktop_auth_grants USING btree (user_id);
 
 
 -- public.jobs definition
@@ -251,6 +272,7 @@ CREATE TABLE user_sessions (
 	ip_address varchar NULL,
 	user_agent varchar NULL,
 	created_at timestamp DEFAULT now() NOT NULL,
+	client_type varchar(7) DEFAULT 'web'::character varying NOT NULL,
 	CONSTRAINT user_sessions_pkey PRIMARY KEY (id),
 	CONSTRAINT user_sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
@@ -266,7 +288,7 @@ CREATE INDEX ix_user_sessions_user_id ON public.user_sessions USING btree (user_
 CREATE TABLE user_templates (
 	id varchar NOT NULL,
 	user_id varchar NOT NULL,
-	name varchar(120) NOT NULL,
+	"name" varchar(120) NOT NULL,
 	prompt text NOT NULL,
 	created_at timestamptz DEFAULT CURRENT_TIMESTAMP NOT NULL,
 	updated_at timestamptz DEFAULT CURRENT_TIMESTAMP NOT NULL,

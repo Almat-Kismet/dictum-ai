@@ -1,6 +1,8 @@
 """Real ASGI/SQLAlchemy auth tests. SMTP is the only mocked external service."""
 
 import asyncio
+import base64
+import hashlib
 import os
 import unittest
 from datetime import datetime, timedelta
@@ -22,6 +24,7 @@ from database import (  # noqa: E402
     AuditLog,
     AuthCode,
     Base,
+    DesktopAuthGrant,
     Job,
     LoginAttempt,
     TrustedBrowser,
@@ -32,6 +35,16 @@ from database import (  # noqa: E402
 
 PASSWORD = "Temporary1!"
 NEW_PASSWORD = "Permanent2&"
+REGISTRAR_EMAIL = "almat.kismet@dictum.kz"
+ACCOUNT_REGISTRATION = {
+    "email": "new@clinic.kz",
+    "temporary_password": PASSWORD,
+    "first_name": " Айдана ",
+    "last_name": " Сәрсенова ",
+}
+DESKTOP_PORT = 49152
+VERIFIER = "v" * 43
+PKCE_CHALLENGE = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).decode()[:-1]
 
 
 class AuthTestCase(unittest.IsolatedAsyncioTestCase):
@@ -127,6 +140,20 @@ class AuthTestCase(unittest.IsolatedAsyncioTestCase):
             json={"code": code or self.mail.call_args.args[1], **extra},
         )
 
+    async def sign_in_as_registrar(self):
+        async with self.sessions() as db:
+            db.add(User(
+                id="registrar",
+                email=REGISTRAR_EMAIL,
+                full_name="Test Registrar",
+                hashed_password=self.password_hash,
+            ))
+            await db.commit()
+        login = await self.browser_login(email=REGISTRAR_EMAIL)
+        self.assertEqual(login.status_code, 200, login.text)
+        verified = await self.verify(login.json()["pre_auth_token"])
+        self.assertEqual(verified.status_code, 200, verified.text)
+
     async def add_session(self, session_id, user_id="doctor", hours_old=0):
         async with self.sessions() as db:
             db.add(
@@ -139,6 +166,216 @@ class AuthTestCase(unittest.IsolatedAsyncioTestCase):
                 )
             )
             await db.commit()
+
+    async def authorize_desktop(self, *, headers=None, **changes):
+        body = {
+            "port": DESKTOP_PORT,
+            "code_challenge": PKCE_CHALLENGE,
+            "expected_user_id": "doctor",
+            **changes,
+        }
+        return await self.client.post(
+            "/auth/desktop/authorize",
+            json=body,
+            headers=headers if headers is not None else {"Origin": auth.FRONTEND_URL},
+        )
+
+    async def exchange_desktop(self, code, **changes):
+        return await self.client.post(
+            "/auth/desktop/exchange",
+            json={"port": DESKTOP_PORT, "code_verifier": VERIFIER, "code": code, **changes},
+        )
+
+
+class DesktopAuthTests(AuthTestCase):
+    async def test_cookie_pkce_one_time_and_separate_logout(self):
+        web = await self.verify(await self.login())
+        self.assertEqual((await self.authorize_desktop(headers={})).status_code, 403)
+        self.assertEqual(
+            (await self.authorize_desktop(expected_user_id="other")).status_code, 409
+        )
+        self.assertEqual((await self.authorize_desktop(code_challenge="invalid")).status_code, 422)
+        authorized = await self.authorize_desktop()
+        self.assertEqual(authorized.json()["status"], "authorized")
+        code = authorized.json()["code"]
+        self.assertEqual(
+            (await self.exchange_desktop(code, code_verifier="x" * 43)).status_code, 401
+        )
+        self.assertEqual((await self.exchange_desktop(code, port=DESKTOP_PORT + 1)).status_code, 401)
+        response = await self.exchange_desktop(code)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn("Set-Cookie", response.headers)
+        self.assertEqual((await self.exchange_desktop(code)).status_code, 401)
+        token = response.json()["access_token"]
+        self.assertNotEqual(token, web.json()["access_token"])
+        async with AsyncClient(transport=self.transport, base_url=self.client.base_url) as agent:
+            auth_header = {"Authorization": f"Bearer {token}"}
+            self.assertEqual(
+                (await agent.get("/auth/me", headers=auth_header)).json()["user_id"], "doctor"
+            )
+            self.assertEqual(
+                (await agent.post(
+                    "/auth/desktop/authorize",
+                    json={
+                        "port": DESKTOP_PORT,
+                        "code_challenge": PKCE_CHALLENGE,
+                        "expected_user_id": "doctor",
+                    },
+                    headers={**auth_header, "Origin": auth.FRONTEND_URL},
+                )).status_code,
+                401,
+            )
+            self.assertEqual((await agent.post("/auth/logout", headers=auth_header)).status_code, 200)
+            self.assertEqual((await agent.get("/auth/me", headers=auth_header)).status_code, 401)
+        self.assertEqual((await self.client.get("/auth/me")).status_code, 200)
+
+    async def test_replace_only_confirmed_session_during_exchange(self):
+        await self.verify(await self.login())
+        await self.add_session("other-web-session")
+        await self.add_session("foreign", user_id="other")
+        for selection in (None, "foreign"):
+            limit = (await self.authorize_desktop(kick_session_id=selection)).json()
+            self.assertEqual(limit["status"], "session_limit_exceeded")
+            current, = [session for session in limit["active_sessions"] if session["is_current"]]
+            self.assertEqual(current["client_type"], "web")
+        code = (await self.authorize_desktop(kick_session_id="other-web-session")).json()["code"]
+        async with self.sessions() as db:
+            self.assertIsNotNone(await db.get(UserSession, "other-web-session"))
+        self.assertEqual((await self.exchange_desktop(code)).status_code, 200)
+        async with self.sessions() as db:
+            self.assertIsNone(await db.get(UserSession, "other-web-session"))
+            self.assertIsNotNone(await db.get(UserSession, "foreign"))
+            stored = await db.scalars(select(UserSession).where(UserSession.user_id == "doctor"))
+            self.assertCountEqual([s.client_type for s in stored], ["web", "desktop"])
+
+    async def test_expired_code_and_concurrent_slot_change(self):
+        await self.verify(await self.login())
+        expired = (await self.authorize_desktop()).json()["code"]
+        async with self.sessions() as db:
+            await db.execute(
+                update(DesktopAuthGrant).values(expires_at=datetime.utcnow() - timedelta(seconds=1))
+            )
+            await db.commit()
+        self.assertEqual((await self.exchange_desktop(expired)).status_code, 401)
+        code = (await self.authorize_desktop()).json()["code"]
+        await self.add_session("new-web-session")
+        self.assertEqual((await self.exchange_desktop(code)).status_code, 409)
+        self.assertEqual((await self.exchange_desktop(code)).status_code, 401)
+
+    async def test_temporary_password_and_revoked_browser_are_rejected(self):
+        async with self.sessions() as db:
+            await db.execute(update(User).where(User.id == "doctor").values(is_temporary_password=True))
+            await db.commit()
+        await self.verify(await self.login())
+        self.assertEqual((await self.authorize_desktop()).status_code, 403)
+        changed = await self.client.post(
+            "/auth/change-password", json={"old_password": PASSWORD, "new_password": NEW_PASSWORD}
+        )
+        self.assertEqual(changed.status_code, 200)
+        code = (await self.authorize_desktop()).json()["code"]
+        await self.client.post("/auth/logout")
+        self.assertEqual((await self.exchange_desktop(code)).status_code, 401)
+
+
+class AccountRegistrationTests(AuthTestCase):
+    endpoint = "/auth/admin/accounts"
+
+    async def test_registration_requires_the_exact_login_and_a_full_session(self):
+        self.assertEqual(
+            (await self.client.post(self.endpoint, json=ACCOUNT_REGISTRATION)).status_code,
+            401,
+        )
+        self.assertEqual(
+            (await self.client.post("/auth/register", json=ACCOUNT_REGISTRATION)).status_code,
+            404,
+        )
+        async with self.sessions() as db:
+            doctor = await db.get(User, "doctor")
+            doctor.role = "superadmin"
+            doctor.email = "Almat.Kismet@dictum.kz"
+            await db.commit()
+        login = await self.browser_login(email="Almat.Kismet@dictum.kz")
+        await self.verify(login.json()["pre_auth_token"])
+        self.assertFalse((await self.client.get("/auth/me")).json()["can_register_accounts"])
+        self.assertEqual(
+            (await self.client.post(self.endpoint, json=ACCOUNT_REGISTRATION)).status_code,
+            403,
+        )
+
+        await self.sign_in_as_registrar()
+        async with self.sessions() as db:
+            registrar = await db.get(User, "registrar")
+            registrar.is_temporary_password = True
+            await db.commit()
+        self.assertFalse((await self.client.get("/auth/me")).json()["can_register_accounts"])
+        self.assertEqual(
+            (await self.client.post(self.endpoint, json=ACCOUNT_REGISTRATION)).status_code,
+            403,
+        )
+
+    async def test_creates_doctor_and_requires_password_change_after_2fa(self):
+        await self.sign_in_as_registrar()
+        self.assertTrue((await self.client.get("/auth/me")).json()["can_register_accounts"])
+
+        created = await self.client.post(self.endpoint, json=ACCOUNT_REGISTRATION)
+        self.assertEqual(created.status_code, 201, created.text)
+        user_id = created.json()["user_id"]
+        self.assertEqual(created.json(), {"user_id": user_id})
+        self.assertEqual((await self.client.get("/auth/me")).json()["user_id"], "registrar")
+        duplicate = await self.client.post(self.endpoint, json=ACCOUNT_REGISTRATION)
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertIn("уже существует", duplicate.json()["detail"])
+
+        async with self.sessions() as db:
+            user = await db.get(User, user_id)
+            self.assertEqual(user.full_name, "Айдана Сәрсенова")
+            self.assertTrue(user.is_active)
+            self.assertTrue(user.is_temporary_password)
+            self.assertIsNone(user.subscription_expires_at)
+            self.assertEqual(user.role, "doctor")
+            self.assertNotEqual(user.hashed_password, PASSWORD)
+            self.assertTrue(auth.verify_password(PASSWORD, user.hashed_password))
+            audit = (await db.scalars(select(AuditLog).where(
+                AuditLog.action == "account_created"
+            ))).one()
+            self.assertEqual(audit.user_id, "registrar")
+
+        await self.client.post("/auth/logout")
+        login = await self.browser_login(email=ACCOUNT_REGISTRATION["email"])
+        self.assertEqual(login.json()["status"], "2fa_required")
+        self.assertEqual(self.mail.call_args.args[0], ACCOUNT_REGISTRATION["email"])
+        self.assertEqual((await self.verify(login.json()["pre_auth_token"])).status_code, 200)
+        self.assertTrue((await self.client.get("/auth/me")).json()["is_temporary_password"])
+        self.assertEqual((await self.client.get("/working-api")).status_code, 403)
+
+        changed = await self.client.post(
+            "/auth/change-password",
+            json={"old_password": PASSWORD, "new_password": NEW_PASSWORD},
+        )
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual((await self.client.get("/working-api")).json()["user_id"], user_id)
+        self.assertEqual((await self.client.get("/auth/subscription_status")).json()["status"], "expired")
+
+    async def test_invalid_input_does_not_echo_password_or_create_an_account(self):
+        await self.sign_in_as_registrar()
+        missing_name = ACCOUNT_REGISTRATION.copy()
+        del missing_name["first_name"]
+        for payload, status in (
+            (missing_name, 422),
+            ({**ACCOUNT_REGISTRATION, "email": "invalid"}, 422),
+            ({**ACCOUNT_REGISTRATION, "last_name": "   "}, 422),
+            ({**ACCOUNT_REGISTRATION, "first_name": "A\x00B"}, 422),
+            ({**ACCOUNT_REGISTRATION, "temporary_password": "weak"}, 400),
+            ({**ACCOUNT_REGISTRATION, "role": "superadmin"}, 422),
+        ):
+            with self.subTest(status=status):
+                response = await self.client.post(self.endpoint, json=payload)
+                self.assertEqual(response.status_code, status, response.text)
+                self.assertNotIn(payload["temporary_password"], response.text)
+        async with self.sessions() as db:
+            self.assertIsNone(await db.scalar(select(User).where(
+                User.email == ACCOUNT_REGISTRATION["email"]
+            )))
 
 
 class AuthTests(AuthTestCase):
@@ -155,6 +392,7 @@ class AuthTests(AuthTestCase):
             "user_id": "doctor",
             "is_temporary_password": False,
             "email": "doctor@clinic.kz",
+            "can_register_accounts": False,
             "subscription_expires_at": "2026-11-29T21:15:00+00:00",
         })
 
@@ -688,6 +926,14 @@ class PostgresConcurrencyTests(AuthTestCase):
         results = await asyncio.gather(self.verify(token), self.verify(token))
         self.assertCountEqual([r.status_code for r in results], [200, 401])
 
+    async def test_parallel_registration_creates_one_account(self):
+        await self.sign_in_as_registrar()
+        responses = await asyncio.gather(*(
+            self.client.post("/auth/admin/accounts", json=ACCOUNT_REGISTRATION)
+            for _ in range(2)
+        ))
+        self.assertCountEqual([response.status_code for response in responses], [201, 409])
+
     async def test_parallel_trusted_logins_cannot_exceed_session_limit(self):
         await self.remember_browser()
         results = await asyncio.gather(self.browser_login(), self.browser_login())
@@ -698,3 +944,18 @@ class PostgresConcurrencyTests(AuthTestCase):
         async with self.sessions() as db:
             sessions = (await db.scalars(select(UserSession))).all()
             self.assertEqual(len(sessions), auth.MAX_ACTIVE_SESSIONS)
+
+    async def test_parallel_desktop_exchange_uses_only_one_slot(self):
+        await self.verify(await self.login())
+        first = (await self.authorize_desktop()).json()["code"]
+        second = (await self.authorize_desktop()).json()["code"]
+        results = await asyncio.gather(
+            self.exchange_desktop(first),
+            self.exchange_desktop(first),
+            self.exchange_desktop(second),
+        )
+        self.assertEqual([result.status_code for result in results].count(200), 1)
+        self.assertTrue(all(result.status_code in {200, 401, 409} for result in results))
+        async with self.sessions() as db:
+            sessions = (await db.scalars(select(UserSession))).all()
+            self.assertCountEqual([session.client_type for session in sessions], ["web", "desktop"])

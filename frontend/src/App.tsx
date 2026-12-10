@@ -8,6 +8,8 @@ import { LegalDocumentPage } from "./pages/LegalDocument";
 import { Login } from "./pages/Login";
 import { TwoFactor } from "./pages/TwoFactor";
 import { ChangePassword } from "./pages/ChangePassword";
+import { DesktopLogin, parseDesktopAttempt } from "./pages/DesktopLogin";
+import type { DesktopAttempt } from "./pages/DesktopLogin";
 import { Workspace } from "./workspace/Workspace";
 
 export function App() {
@@ -20,18 +22,38 @@ export function App() {
           element={<LegalDocumentPage document={document} />}
         />
       ))}
+      <Route path="/desktop-login" element={<DesktopLoginRoute />} />
       <Route path="*" element={<SessionApp />} />
     </Routes>
   );
 }
 
-function SessionApp() {
+function DesktopLoginRoute() {
+  const { search } = useLocation();
+  const attempt = parseDesktopAttempt(search);
+  if (!attempt)
+    return (
+      <AuthLayout>
+        <h2>Ссылка для входа недействительна</h2>
+        <p className="form-description">
+          Откройте Dictum AI Agent и начните вход заново.
+        </p>
+      </AuthLayout>
+    );
+  return <SessionApp key={search} desktopAttempt={attempt} />;
+}
+
+function SessionApp({ desktopAttempt }: { desktopAttempt?: DesktopAttempt }) {
   const { state, startChallenge, goToLogin, refresh, completeLogin, logout } =
-    useAuth();
+    useAuth(Boolean(desktopAttempt));
   const [notice, setNotice] = useState("");
   const navigate = useNavigate();
   const location = useLocation();
   useEffect(() => {
+    if (desktopAttempt) {
+      document.title = "Вход в Dictum AI Agent · Dictum AI";
+      return;
+    }
     if (state.kind === "loading" || state.kind === "error") return;
     if (state.kind === "authenticated") {
       if (["/login", "/verify", "/change-password"].includes(location.pathname))
@@ -46,11 +68,23 @@ function SessionApp() {
           : "/login";
     if (location.pathname !== path) void navigate(path, { replace: true });
     document.title = `${state.kind === "password" ? "Новый пароль" : state.kind === "challenge" ? "Подтверждение входа" : "Вход"} · Dictum AI`;
-  }, [state.kind, location.pathname, navigate]);
+  }, [state.kind, location.pathname, navigate, desktopAttempt]);
   const expired = () => {
     setNotice("Сессия подтверждения истекла. Войдите заново.");
     goToLogin();
   };
+  if (state.kind === "authenticated" && desktopAttempt)
+    return (
+      <AuthLayout>
+        <DesktopLogin
+          key={state.user.user_id}
+          attempt={desktopAttempt}
+          user={state.user}
+          autoContinue={state.verifiedInTab}
+          onSwitchAccount={logout}
+        />
+      </AuthLayout>
+    );
   if (state.kind === "authenticated")
     return (
       <Workspace
@@ -69,6 +103,9 @@ function SessionApp() {
     );
   return (
     <AuthLayout>
+      {desktopAttempt && (
+        <p className="form-description">Подключение Dictum AI Agent</p>
+      )}
       {state.kind === "loading" ? (
         <div className="loading-state" role="status">
           <span className="spinner" />
@@ -98,9 +135,9 @@ function SessionApp() {
             </div>
           )}
           <Login
-            onComplete={() => {
+            onComplete={(email) => {
               setNotice("");
-              return completeLogin();
+              return completeLogin(email);
             }}
             onChallenge={(data, email) => {
               setNotice("");

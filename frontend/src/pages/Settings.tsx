@@ -98,6 +98,23 @@ export function Settings({
           <Icon name="chevron" />
         </Link>
       </section>
+      {user.can_register_accounts === true && (
+        <section className="settings-section">
+          <h2>Администрирование</h2>
+          <Link
+            className="settings-card settings-link"
+            to="/settings/accounts/new"
+          >
+            <span className="list-icon">
+              <Icon name="shield" />
+            </span>
+            <div className="settings-value">
+              <strong>Регистрация аккаунтов</strong>
+            </div>
+            <Icon name="chevron" />
+          </Link>
+        </section>
+      )}
       <section className="settings-section">
         <h2>Документы</h2>
         {Object.values(legalDocuments).map(({ path, title }) => (

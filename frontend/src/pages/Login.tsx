@@ -12,7 +12,7 @@ export function Login({
   onComplete,
 }: {
   onChallenge: (data: ChallengeResponse, email: string) => void;
-  onComplete: () => Promise<void>;
+  onComplete: (email: string) => Promise<void>;
 }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -32,7 +32,7 @@ export function Login({
       }
       setPassword("");
       if ("status" in result) onChallenge(result, email.trim());
-      else await onComplete();
+      else await onComplete(email.trim());
     });
   const submit = (event: FormEvent) => {
     event.preventDefault();
